@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 3.31.1
+
+Melhorias:
+- Remoção da integração com o FME. O DSGTools 5.3.5 retirou o algoritmo "Run Remote FME Workspace" (dsgtools:runremotefme), que o plugin chamava para rotinas do tipo FME, e o FME saiu de uso na produção. O plugin deixa de consultar o servidor FME ao montar a lista de rotinas da atividade; com o servidor FME fora de alcance, essa consulta levantava erro de conexão. Atividades que ainda trazem configuração de FME no SAP seguem funcionando, só sem essas rotinas na lista.
+
 ## 3.31.0
 
 Melhorias:

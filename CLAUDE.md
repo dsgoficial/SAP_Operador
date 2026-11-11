@@ -8,7 +8,7 @@ Plugin QGIS 4.x para gerenciamento de produção cartográfica da DSG (Diretoria
 - **Python 3.9+**
 - **PostgreSQL/PostGIS** via `psycopg2`
 - **HTTP/REST** via `requests`
-- Integração opcional: DSGTools, FME
+- Integração opcional: DSGTools
 
 ## Estrutura do Projeto
 
@@ -28,7 +28,6 @@ modules/                 # Módulos de funcionalidade
   qgis/                  # Abstração da API QGIS (qgisApi.py)
   dsgTools/              # Integração DSGTools (processing launchers)
   database/              # Conectividade PostgreSQL/PostGIS
-  fme/                   # Integração FME via HTTP
   utils/                 # Utilitários e mensagens
   pomodoro/              # Timer de produtividade
   pluginUpdater/         # Auto-atualização do plugin

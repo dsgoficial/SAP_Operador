@@ -33,7 +33,6 @@ class ProdToolsCtrl(QtCore.QObject):
             qgis=None,
             databaseFactory=None,
             processingFactoryDsgTools=None,
-            fme=None,
             prodToolsSettings=None,
             toolFactoryDsgTools=None,
             pomodoro=None,
@@ -48,7 +47,6 @@ class ProdToolsCtrl(QtCore.QObject):
             return
         self.sap = sap
         self.qgis = qgis
-        self.fme = fme
         self.pomodoro = Pomodoro() if pomodoro is None else pomodoro
         self.canvasMonitoring = Canvas() if canvasMonitoring is None else canvasMonitoring
         self.canvasMonitoring.changeStatus.connect(self.pomodoro.setWorkStatusText)
@@ -289,12 +287,7 @@ class ProdToolsCtrl(QtCore.QObject):
         return results
 
     def getActivityRoutines(self):
-        fmeData = []
-        #try:
-        fmeData = self.fme.getSapRoutines(self.sapActivity.getFmeConfig())
-        #except Exception as e:
-        #    self.showErrorMessageBox(None, 'Erro', 'Sem conexão com o FME!')
-        return self.sapActivity.getQgisModels() + self.sapActivity.getRuleRoutines() + fmeData
+        return self.sapActivity.getQgisModels() + self.sapActivity.getRuleRoutines()
 
     def runRoutine(self, routineData):
         if not routineData:
@@ -311,32 +304,9 @@ class ProdToolsCtrl(QtCore.QObject):
             return
         rountineFunctions = {
             'rules': self.runRuleStatistics,
-            'fme': self.runFMESAP,
             'qgisModel': self.runQgisModel
         }
         rountineFunctions[routineData['routineType']](routineData)
-
-    def runFMESAP(self, routineData):
-        runFMESAP = self.processingFactoryDsgTools.createProcessing('RunFMESAP', self)
-        output = runFMESAP.run({
-            'workUnitGeometry': self.sapActivity.getWorkUnitGeometry(),
-            'fmeRoutine': routineData,
-            'dbName': self.sapActivity.getDatabaseName(),
-            'dbPort': self.sapActivity.getDatabasePort(),
-            'dbHost': self.sapActivity.getDatabaseServer(),
-            'dbUser': self.sapActivity.getDatabaseUserName(),
-            'dbPassword': self.sapActivity.getDatabasePassword(),
-            'sapSubfase': self.sapActivity.getSubphaseId()
-        })
-        html = "<p>[rotina nome] : {0}</p>".format(routineData['rotina'])
-        html += "<p>[status de execução] : {0}</p>".format(output['result']['dados']['status'])
-        for flags in output['result']['dados']['sumario']:
-            html += """<p>[rotina flags] : {} - {}</p>""".format(flags['classes'], flags['feicoes'])
-        self.showHtmlMessageDialog(
-            self.qgis.getMainWindow(),
-            'Aviso',
-            html
-        )
 
     def runRuleStatistics(self, routineData):
         ruleStatistics = self.processingFactoryDsgTools.createProcessing('RuleStatistics', self)
