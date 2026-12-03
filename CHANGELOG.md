@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 3.31.3
+
+Correção de bug:
+- Revisão por grade (DSGTools): ao carregar a camada de grade, o clique interno em "preparar" validava os campos antes de a seleção de 'visited' e 'rank' pegar, gerando o aviso "Invalid attribute filter! Select a boolean field.". O clique interno agora é bloqueado e refeito depois de garantir a seleção dos campos.
+
+Melhorias:
+- Colunas ocultas: o registro passa a usar a aba "SAP Operador" do painel de mensagens do QGIS, e colunas ocultas que não existem na camada deixam de gerar mensagem.
+
 ## 3.31.2
 
 Correção de bug:

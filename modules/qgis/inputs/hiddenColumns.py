@@ -10,7 +10,7 @@ from qgis import core
 # "Hidden"). O operador pode reexibir tudo pelo painel (setVisible); o estado
 # original de cada coluna é guardado e restaurado.
 
-LOG_TAG = 'SAP_Operador'
+LOG_TAG = 'SAP Operador'
 HIDDEN_WIDGET_TYPE = 'Hidden'
 
 
@@ -100,14 +100,6 @@ class HiddenColumnsManager:
                     'wasHidden': hiddenNow.get(field.name(), False),
                     'widgetSetup': layer.editorWidgetSetup(fields.indexOf(field.name()))
                 }
-            missing = wanted - found
-            if missing:
-                log(
-                    'Camada {}: colunas não encontradas: {}'.format(
-                        tableName, ', '.join(sorted(missing))
-                    ),
-                    core.Qgis.MessageLevel.Info
-                )
             if not entry:
                 del self.entries[layer.id()]
                 return []
