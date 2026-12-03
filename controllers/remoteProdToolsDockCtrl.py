@@ -527,23 +527,19 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         if not(user and password and server):
             return
 
-        self.sap.setServer(server)
-        if self.prodToolsSettings.checkPluginUpdates():
-            return
-        self.sap.authUser(user, password, server)
-
-
-        if self.sap.isValidActivity():
-            self.prodToolsSettings.initSaveTimer()
-            self.canvasMonitoring.start()
-            return
+        # Projeto salvo de atividade: nao retoma a edicao. Sem o login pelo
+        # plugin o microcontrole (feicao e tela) nao e armado e a producao
+        # fica sem telemetria; por isso limpa o projeto e exige novo login.
+        self.canvasMonitoring.stop()
+        self.stopMicrocontrole()
         self.qgis.cleanProject()
         self.showInfoMessageBox(
             self.qgis.getMainWindow(),
             'Aviso',
             '''
             <p style="color:red">
-                Esse projeto não pode ser acessado. Carregue um novo projeto.
+                Não é permitido editar abrindo um projeto salvo.
+                Faça login no SAP_Operador e carregue as camadas da atividade.
             </p>
             '''
         )
