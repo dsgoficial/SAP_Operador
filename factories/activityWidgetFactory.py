@@ -5,7 +5,6 @@ from SAP_Operador.factories.activityDataWidgetBuilder import ActivityDataWidgetB
 from SAP_Operador.factories.activityInputsWidgetBuilder import ActivityInputsWidgetBuilder
 from SAP_Operador.factories.activityInputLinksWidgetBuilder import ActivityInputLinksWidgetBuilder
 from SAP_Operador.factories.activityRoutinesWidgetBuilder import ActivityRoutinesWidgetBuilder
-from SAP_Operador.factories.loadLocalActivityWidgetBuilder import LoadLocalActivityWidgetBuilder
 from SAP_Operador.widgets.editionMetadata import EditionMetadata
 from SAP_Operador.widgets.hiddenColumnsToggle import HiddenColumnsToggle
 
@@ -51,9 +50,3 @@ class ActivityWidgetFactory(IActivityWidgetFactory):
 
     def makeHiddenColumnsToggleWidget(self, controller):
         return HiddenColumnsToggle(controller=controller)
-
-    def makeLoadLocalActivityWidget(self, controller):
-        director = ActivityWidgetDirector()
-        builder = LoadLocalActivityWidgetBuilder()
-        director.constructLoadLocalActivityWidgetBuilder( builder, controller )
-        return builder.getResult()

@@ -59,13 +59,13 @@ class SapActivityLocal:
         return self.getData()['dados']['atividade']['etapa_id']
 
     def getVersioning(self):
-        # Modo local da base versionada (contrato-sap.md, 9.4): o pacote que o SAP
-        # Gerente grava em public.sap_local traz versionamento = {repo_id,
-        # papel, datasets, arquivo, sha256}; as camadas abrem do GeoPackage de
-        # campo `arquivo`, sem rede. O servidor põe a seção em
-        # dados.atividade.versionamento, e o contrato (seção 5) a descreve em
-        # dados.versionamento: vale a que vier, nessa ordem, como no Gerente.
-        # Outras chaves da seção (enviado_sha256, do Gerente) são ignoradas.
+        # Modo campo da base versionada (contrato-sap.md, 9.4): o pacote que o SAP
+        # Gerente grava na tabela `sap_campo` do GeoPackage de campo
+        # (`modules/versionamento/sapcampo.py`) traz versionamento = {repo_id,
+        # papel, datasets, arquivo}; as camadas abrem do próprio arquivo, sem
+        # rede. O servidor põe a seção em dados.atividade.versionamento, e o
+        # contrato (seção 5) a descreve em dados.versionamento: vale a que vier,
+        # nessa ordem, como no Gerente.
         if not self.getData():
             return None
         dados = self.getData().get('dados') or {}
@@ -156,28 +156,6 @@ class SapActivityLocal:
             return ''
         return '''CASE {0} ELSE "Sem erros!" END'''.format(expression)
 
-    def getConditionalStyles(self, layerName):
-        rules = {}
-        for data in self.getRules():
-            if not( data['camada'] == layerName ):
-                continue
-            if not(data['ordem'] in rules):
-                rules[data['ordem']] = {}
-                rules[data['ordem']]['tipo'] = 'atributo'
-                rules[data['ordem']]['atributos'] = {}
-            if not data['atributo'] in rules[data['ordem']]['atributos']:
-                rules[data['ordem']]['atributos'][data['atributo']] = []
-            rules[data['ordem']]['atributos'][data['atributo']].append({
-                    'descricao' : data['descricao'],
-                    'regra' : data['regra'],
-                    'corRgb' : data['cor_rgb']
-            })
-        return rules
-
-
-    def getConditionalStyleNames(self):
-        return [ data['nome'] for data in self.getRules() ]
-            
     def getLayers(self):
         layers = self.getData()['dados']['atividade']['camadas'][:]
         for layer in layers:
@@ -193,16 +171,6 @@ class SapActivityLocal:
             for layer in layers
             if 'camada_apontamento' in layer and layer['camada_apontamento']
         ]
-
-    def getLayersQml(self, styleName):
-        layersQml = []
-        layers = self.getLayers()[:]
-        for layer in layers:
-            layersQml.append({
-                'camada': layer["nome"],
-                'qml': self.getLayerStyle(layer["nome"], layer["schema"], styleName)
-            })
-        return layersQml
 
     def getLayerStyles(self):
         layersQml = []
@@ -292,30 +260,9 @@ class SapActivityLocal:
             for item in self.getData()['dados']['atividade']['camadas']
         ]
 
-    def getLayerConditionalStyle(self):
-        return [
-            {
-                'camadaNome': item['nome'],
-                'estilos': self.getConditionalStyles(item['nome'])
-            }
-            for item in self.getData()['dados']['atividade']['camadas']
-        ]
-
     def getRules(self):
         return self.getData()['dados']['atividade']['regras']
     
-    def getLayerStyle(self, layerName, layerSchema, styleName):
-        for item in self.getData()['dados']['atividade']['estilos']:
-            if not(
-                item['f_table_schema'] == layerSchema
-                and
-                item['f_table_name'] == layerName
-                and
-                item['stylename'] == styleName
-            ):
-                continue
-            return item['styleqml']
-
     def getStylesName(self):
         return list(set([
             item['stylename']
@@ -325,24 +272,6 @@ class SapActivityLocal:
     def getInputs(self):
         return []
 
-    # O banco LOCAL do operador (o do login do modo local), onde mora o pacote
-    # em public.sap_local e o quadro "Controle" grava início, fim e usuário. Não
-    # é banco de produção: as camadas abrem do GeoPackage de campo.
-    def getDatabasePassword(self):
-        return self.getData()['local_db']['password']
-
-    def getDatabaseUserName(self):
-        return self.getData()['local_db']['username']
-
-    def getDatabaseServer(self):
-        return self.getData()['local_db']['host']
-
-    def getDatabasePort(self):
-        return self.getData()['local_db']['port']
-
-    def getDatabaseName(self):
-        return self.getData()['local_db']['database']
-    
     def getWorkUnitGeometry(self):
         return self.getData()['dados']['atividade']['geom']
 

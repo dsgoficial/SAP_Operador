@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os, sys
 from qgis.PyQt import QtCore, uic, QtWidgets
+from qgis import gui
 from SAP_Operador.config import Config
 from SAP_Operador.modules.sap.interfaces.ILogin  import ILogin
 from SAP_Operador.modules.utils.factories.utilsFactory import UtilsFactory
@@ -68,9 +69,14 @@ class Login(QtWidgets.QDialog, ILogin):
         self.loginFrameWidget.layout().addWidget(frame)
 
     def loadLocalLoginFrame(self):
+        # "Abrir campo": o GeoPackage de campo que o SAP Gerente preparou (o
+        # pacote mora na tabela `sap_campo` dele). Sem banco local.
         frame = uic.loadUi(self.getLocalLoginFrameUiPath())
-        for dbsetting in self.getController().getQgisDatabaseSettings():
-            frame.databasesCb.addItem(dbsetting['alias'], dbsetting)
+        frame.fieldFileFw = gui.QgsFileWidget(frame)
+        frame.fieldFileFw.setStorageMode(gui.QgsFileWidget.StorageMode.GetFile)
+        frame.fieldFileFw.setFilter('GeoPackage de campo (*.gpkg)')
+        frame.fieldFileFw.setFilePath(self.getController().getLastFieldFile())
+        frame.layout().addWidget(frame.fieldFileFw, 0, 1)
         return frame
 
     def loadRemoteLoginFrame(self):
@@ -152,26 +158,14 @@ class Login(QtWidgets.QDialog, ILogin):
         )
 
     def loginLocal(self):
-        #try:
+        try:
             frame = self.getCurrentLoginFrame()
-            dbsetting = frame.databasesCb.itemData(frame.databasesCb.currentIndex())
-            success = self.getController().localAuthUser(
-                dbsetting['username'],
-                dbsetting['password'],
-                dbsetting['host'],
-                dbsetting['port'],
-                dbsetting['database']
-            )
-            if success:
-                self.getController().loadLocalDockWidget(
-                    dbsetting['username'],
-                    dbsetting['password'],
-                    dbsetting['host'],
-                    dbsetting['port'],
-                    dbsetting['database']       
-                )
+            fieldFile = (frame.fieldFileFw.filePath() or '').strip()
+            if not (fieldFile and os.path.isfile(fieldFile)):
+                self.showErrorMessageBox('Aviso', 'Escolha o GeoPackage de campo preparado pelo SAP Gerente.')
+                return
+            if self.getController().localAuthUser(fieldFile):
+                self.getController().loadLocalDockWidget(fieldFile)
                 self.accept()
-            else:
-                self.reject()
-        # except Exception as e:
-        #    self.showErrorMessageBox('Erro', str(e))
+        except Exception as e:
+            self.showErrorMessageBox('Erro', str(e))

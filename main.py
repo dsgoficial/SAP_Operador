@@ -107,7 +107,6 @@ class Main:
             self.toggleVertices
         )
         self.qgisCtrl.addActionToolBar(self.toggle_vertices)
-        self.qgisCtrl.loadProcessingProvider(self.getPluginIconPath())
         
         
     def unload(self):
@@ -133,20 +132,35 @@ class Main:
         self.toggle_vertices_pressed = not self.toggle_vertices_pressed 
 
 
-    def startPluginExternally(self, activityData):
-        if self.remoteProdToolsDockCtrl:
-            self.remoteProdToolsDockCtrl.closedDock()
+    def startPluginExternally(self, activityData, sessao=None):
+        """Abre a atividade que outro plugin entrega (o SAP Gerente, em "Abrir
+        Atividade do Operador"). Devolve o painel, ou None quando não abriu.
+
+        `sessao`, opcional: {'servidor': str, 'token': função que devolve o
+        token do SAP, 'reautenticar': função do novo login, 'somente_leitura':
+        bool}. Com ela, as camadas versionadas falam com o SAP pelo servidor e
+        pelo token de quem abriu (este plugin pode nem ter login), e com
+        `somente_leitura` abrem só para ver: sem edição, acompanhando a geração
+        do clone, e sem as ações que gravam. Sem ela, como antes: o login deste
+        plugin."""
+        # O controlador nasce no __init__, então hoje nunca é None; a checagem
+        # antiga guardava só o closedDock e usava o controlador logo depois de
+        # qualquer jeito. A guarda agora cobre o método inteiro.
+        if self.remoteProdToolsDockCtrl is None:
+            return None
+        self.remoteProdToolsDockCtrl.closedDock()
         remoteSapCtrl = RemoteSapCtrl( self.qgisCtrl )
         remoteSapCtrl.setupActivityDataModelExternally( activityData )
-        productionTools = self.remoteProdToolsDockCtrl.loadDockWidgetExternally( 
+        productionTools = self.remoteProdToolsDockCtrl.loadDockWidgetExternally(
             remoteSapCtrl.getActivityDataModel(),
-            remoteSapCtrl
+            remoteSapCtrl,
+            session=sessao
         )
-        # Pacote recusado (dado de produção que não é a base versionada): o
-        # motivo já foi mostrado, e não há painel.
+        # Pacote recusado (dado de produção que não é a base versionada) ou
+        # sessão sem servidor ou token: o motivo já foi mostrado, e não há painel.
         if not productionTools:
-            return
+            return None
         widget = productionTools.getActivityWidget('Atividade:')
-        if not widget:
-            return
-        widget.hideButtons(True)
+        if widget:
+            widget.hideButtons(True)
+        return productionTools

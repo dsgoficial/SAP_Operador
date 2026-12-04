@@ -18,6 +18,15 @@ class ReportErrorDialog(SapDialog):
         self.controller = controller
         self.qgis = qgis
         self.wkt = None
+        # A ferramenta SelectError é singleton: o sinal dela se liga uma vez
+        # por diálogo e se desliga quando o diálogo fecha, para um diálogo
+        # velho não receber o polígono do novo.
+        self.selectErrorTool = None
+        # Chamado antes de pausar: devolve a lista de falhas (vazia quando
+        # pode pausar). O controller de produção salva aqui as camadas
+        # versionadas, porque a pausa limpa o projeto.
+        self.beforePause = None
+        self.finished.connect(self.disconnectSelectErrorTool)
         self.finishErrorId = 'c72a8bcb-03c5-45df-abee-dafefe839cd1'
         self.okBtn.clicked.connect(self.reportError)
         self.cancelBtn.clicked.connect(self.reject)
@@ -86,6 +95,14 @@ class ReportErrorDialog(SapDialog):
                 '<p>Reportando um problema sua atividade atual será pausada, e você receberá uma nova atividade.</p>'
             ):
             return
+        if self.beforePause is not None:
+            failed = self.beforePause()
+            if failed:
+                self.showErrorMessageBox(
+                    'Aviso',
+                    'A atividade não foi pausada, porque o salvamento foi recusado: {0}'.format('<br>'.join(failed))
+                )
+                return
         self.getController().reportError(
             self.errorsTypesCb.itemData(self.errorsTypesCb.currentIndex()),
             self.descrTe.toPlainText(),
@@ -97,9 +114,24 @@ class ReportErrorDialog(SapDialog):
     def isValidInput(self):
         return self.descrTe.toPlainText() and (self.wkt or not self.makerBtn.isVisible())
 
+    def setBeforePause(self, callback):
+        self.beforePause = callback
+
     def markError(self):
         tool = self.qgis.activeTool('SelectError')
-        tool.selected.connect(self.setErrorWkt)
+        if self.selectErrorTool is not tool:
+            self.disconnectSelectErrorTool()
+            tool.selected.connect(self.setErrorWkt)
+            self.selectErrorTool = tool
+
+    def disconnectSelectErrorTool(self, *args):
+        if self.selectErrorTool is None:
+            return
+        try:
+            self.selectErrorTool.selected.disconnect(self.setErrorWkt)
+        except (TypeError, RuntimeError):
+            pass
+        self.selectErrorTool = None
 
     def setErrorWkt(self, wkt):
         self.wkt = wkt

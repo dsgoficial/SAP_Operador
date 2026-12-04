@@ -11,8 +11,9 @@ class SmoothLine(MapFunction):
     def isValidParameters(self, layer):
         if not layer:
             return (False, 'Selecione uma camada')
-        if not(layer.crs().mapUnits() == core.QgsUnitTypes.DistanceMeters):
-            return (False, 'A camada ativa deve ter sua unidade de distancia em metros')
+        # Sem recusa por unidade: o smooth(2, 0.3) corta cada canto em 30% do
+        # segmento, proporcional, sem distância mínima; vale igual em metros e
+        # em graus (base de extração em 4674).
         if not(layer.geometryType() == core.QgsWkbTypes.GeometryType.LineGeometry):
             return (False, 'A camada ativa deve ser do tipo "LineGeometry"')
         if not(layer.isEditable()):

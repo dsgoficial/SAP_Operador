@@ -1,10 +1,12 @@
 import smbc, os, sys
 
-smb_file_path = sys.argv[1] 
+smb_file_path = sys.argv[1]
 local_file_path = sys.argv[2]
-user = sys.argv[3]
-passwd = sys.argv[4]
-domain = sys.argv[5]
+# Credenciais pelo ambiente do processo (RasterLocal.buildSmbEnv), nunca pela
+# linha de comando, que outros usuarios da maquina leem.
+user = os.environ.get('SAP_SMB_USER', '')
+passwd = os.environ.get('SAP_SMB_PASSWORD', '')
+domain = os.environ.get('SAP_SMB_DOMAIN', '')
 
 
 def do_auth (server, share, workgroup, username, password):

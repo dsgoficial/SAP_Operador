@@ -181,6 +181,23 @@ class ProdToolsCtrl(QtCore.QObject):
         self.sap.showReportErrorDialog(
             self.resetProject
         )
+        # Reportar problema pausa a atividade e limpa o projeto (resetProject):
+        # antes de pausar, o diálogo chama saveBeforePause, e com o salvamento
+        # recusado a atividade não pausa.
+        dialog = getattr(self.sap, 'reportErrorDialog', None)
+        if dialog is not None and hasattr(dialog, 'setBeforePause'):
+            dialog.setBeforePause(self.saveBeforePause)
+
+    def saveBeforePause(self):
+        """Falhas que impedem pausar (lista vazia: pode pausar)."""
+        modified = [
+            layer.name()
+            for layer in core.QgsProject.instance().mapLayers().values()
+            if isinstance(layer, core.QgsVectorLayer) and layer.isModified()
+        ]
+        if modified:
+            return ['camadas com alterações não salvas ({0}). Salve-as antes de reportar o problema.'.format(', '.join(sorted(modified)))]
+        return []
 
     def resetProject(self):
         self.stopMicrocontrole()
@@ -262,18 +279,31 @@ class ProdToolsCtrl(QtCore.QObject):
             self.showInfoMessageBox(None, 'Aviso', 'Selecione o(s) insumo(s)!')
             return
 
+        # Tipos que copiam o arquivo para a máquina: 1 (cópia via rede) e 9
+        # (download via HTTP). O operador escolhe a pasta uma vez.
         pathDest = None
-        needPath = next((item for item in inputData if item["tipo_insumo_id"] == 1), None)
+        needPath = next((item for item in inputData if item["tipo_insumo_id"] in (1, 9)), None)
         if needPath:
             pathDest = self.getPathDest()
         for data in inputData:
-            if data['tipo_insumo_id'] in [1]:
+            if data['tipo_insumo_id'] in [1, 9]:
                 if not pathDest:
                     continue
                 data['caminho_padrao'] = pathDest
+            if data['tipo_insumo_id'] == 9:
+                # O token do SAP só vai se a URL for do mesmo servidor
+                # (HttpDownload.headersFor).
+                data['autenticacao_sap'] = self.getSapAuth()
             result = self.qgis.loadInputData(data)
             results.append(result)
         return results
+
+    def getSapAuth(self):
+        """(servidor do SAP, token ou função que o lê); None sem SAP."""
+        sapApi = getattr(self.sap, 'sapApi', None)
+        if sapApi is None or not sapApi.getServer():
+            return None
+        return (sapApi.getServer(), sapApi.getToken)
 
     def getActivityRoutines(self):
         # Modelos do QGIS e estatística de regras. O FME saiu do SAP 3.0
@@ -322,14 +352,6 @@ class ProdToolsCtrl(QtCore.QObject):
             'Aviso',
             html
         )
-
-    def showActivityDataSummary(self):
-        dialog = self.guiFactory.makeActivitySummaryDialog(
-            self,
-            self.getActivityLayerNames(),
-            self.sapActivity.getConditionalStyleNames()
-        )
-        dialog.exec()
 
     def showHtmlMessageDialog(self, parent, title, message):
         self.htmlMessageDlg = self.messageFactory.createMessage('HtmlMessageDialog')

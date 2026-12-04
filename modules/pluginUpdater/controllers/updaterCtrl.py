@@ -24,7 +24,10 @@ class UpdaterCtrl:
         self.menuBar = None
         self.messageDialog = None
         self.updater = self.getUpdater()
-        self.qgis.on('ReadProject', self.checkUpdates)
+        # Projeto reaberto: a conferência espera o readProjectCallback do
+        # controller de produção refazer o login (o `/plugin_path` do SAP 3.0
+        # exige o token de operador), por isso vai para depois do evento.
+        self.qgis.on('ReadProject', self.checkUpdatesAfterEvent)
         self.time = QtCore.QTimer() if time is None else time
         self.time.setSingleShot(True)
         self.time.timeout.connect(self.update)
@@ -47,7 +50,19 @@ class UpdaterCtrl:
             self.messageDialog.close()
         self.qgis.closeQgis()
 
+    def checkUpdatesAfterEvent(self):
+        QtCore.QTimer.singleShot(0, self.checkUpdates)
+
+    def hasToken(self):
+        sapApi = getattr(self.sap, 'sapApi', None)
+        return bool(sapApi is not None and sapApi.getToken())
+
     def checkUpdates(self):
+        # O `/plugin_path` do SAP 3.0 é rota de operador: sem login ela dá 401,
+        # e a conferência antes do login nunca achava atualização. Sem token,
+        # nada vai ao servidor; quem chama depois do login confere de fato.
+        if not self.hasToken():
+            return False
         try:
             remotePluginPath = self.getRemotePluginPath()
             if not remotePluginPath:
@@ -60,6 +75,13 @@ class UpdaterCtrl:
             self.time.start(1000*10)
             return True
         except Exception as e:
+            # Falha da conferência não impede trabalhar, mas fica no log.
+            from qgis.core import QgsMessageLog, Qgis
+            QgsMessageLog.logMessage(
+                'Conferência de atualização do plugin falhou: {0}'.format(e),
+                'SAP Operador',
+                Qgis.MessageLevel.Warning
+            )
             return False
 
     def getRemotePluginPath(self):

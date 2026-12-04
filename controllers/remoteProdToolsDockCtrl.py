@@ -1,5 +1,5 @@
 from collections import OrderedDict
-from qgis.PyQt.QtWidgets import QMessageBox
+from qgis.PyQt.QtWidgets import QMessageBox, QInputDialog, QLineEdit
 from SAP_Operador.controllers.prodToolsCtrl import ProdToolsCtrl
 from qgis import core, gui, utils
 
@@ -37,6 +37,10 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             canvasMonitoring=canvasMonitoring,
         )
         self.workflowToolbox = None
+        # Sessão de quem abriu a atividade por outro plugin (o SAP Gerente, em
+        # "Abrir Atividade do Operador"): servidor, token e novo login dele, e
+        # se abre só para ver. None no fluxo do próprio operador.
+        self.externalSession = None
 
         # Inicializa com o total de violação de regras em 1.
         self.total_rule_violations = 1
@@ -45,9 +49,15 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         self.sap.setServer(server)
         #self.prodToolsSettings.checkPluginUpdates()
         self.qgis.setProjectVariable('productiontools:user', username)
-        self.qgis.setProjectVariable('productiontools:password', password)
+        # D6 (4.5.0): a senha fica só na memória (SapHttp._loginCredentials) e
+        # nunca no projeto; a variável de um projeto antigo sai aqui.
+        self.qgis.removeProjectVariable('productiontools:password')
         self.qgis.setSettingsVariable('productiontools:server', server)
         return self.sap.authUser(username, password, server)
+
+    def getRememberedPassword(self):
+        """Senha do login desta sessão do QGIS (memória), ou ''. O projeto não a guarda."""
+        return self.sap.getLoginCredentials()[1] or ''
 
     def checkPluginUpdates(self, server):
         self.sap.setServer(server)
@@ -105,6 +115,13 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             self.qgis.cleanProject()
 
     def loadDockWidget(self, sapActivity=None):
+        # A atividade do próprio operador: a sessão de outro plugin não vale mais.
+        self.externalSession = None
+        # Atualização do plugin: conferida aqui, já com o token do login (o
+        # `/plugin_path` do SAP 3.0 exige operador). Com atualização, o QGIS
+        # fecha em seguida, e a atividade não chega a ser pedida.
+        if sapActivity is None and self.prodToolsSettings.checkPluginUpdates() is True:
+            return None
         self.sapActivity = self.sap.getActivity() if sapActivity is None else sapActivity
         if not self.sapActivity:
             return
@@ -119,14 +136,57 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
         return self.productionTools
 
-    def loadDockWidgetExternally(self, sapActivity, sap):
+    @staticmethod
+    def normalizeExternalSession(session):
+        """A sessão que outro plugin entrega, conferida: {'servidor', 'token',
+        'reautenticar', 'somente_leitura'}; None sem sessão. ValueError, com o
+        motivo, quando falta o servidor ou o token."""
+        if session is None:
+            return None
+        if not isinstance(session, dict):
+            raise ValueError('A sessão entregue pelo outro plugin não é um dicionário.')
+        server = str(session.get('servidor') or '').strip()
+        token = session.get('token')
+        if not server:
+            raise ValueError('A sessão entregue pelo outro plugin veio sem o servidor do SAP.')
+        if not (callable(token) or (isinstance(token, str) and token.strip())):
+            raise ValueError('A sessão entregue pelo outro plugin veio sem o token do SAP.')
+        reauth = session.get('reautenticar')
+        return {
+            'servidor': server,
+            'token': token,
+            'reautenticar': reauth if callable(reauth) else None,
+            'somente_leitura': bool(session.get('somente_leitura')),
+        }
+
+    def isReadOnly(self):
+        """Atividade aberta só para ver ("Abrir Atividade do Operador" no SAP Gerente)."""
+        return bool(self.externalSession and self.externalSession.get('somente_leitura'))
+
+    def loadDockWidgetExternally(self, sapActivity, sap, session=None):
         # O pacote que outro plugin entrega passa pela mesma recusa do login.
         if sap.refuseUnsupportedActivity(sapActivity.getData()):
             return None
+        try:
+            self.externalSession = self.normalizeExternalSession(session)
+        except ValueError as error:
+            self.externalSession = None
+            self.showErrorMessageBox(None, 'Atividade não aberta', str(error))
+            return None
+        if self.externalSession:
+            # As camadas versionadas falam com o SAP pela sessão de quem abriu,
+            # e não pelo login deste plugin, que pode não existir.
+            camadas.conectar(
+                self.externalSession['servidor'],
+                self.externalSession['token'],
+                self.externalSession['reautenticar']
+            )
         self.sapActivity = sapActivity
         self.loadShortcuts()
         self.loadChangeStyleTool( self.sapActivity.getStylesName() )
         self.productionTools = self.guiFactory.makeRemoteProductionToolsDock(self, sap)
+        if self.isReadOnly():
+            self.hideWritingActions(self.productionTools)
         self.qgis.addDockWidget(self.productionTools, side='left')
         #self.prodToolsSettings.checkPluginUpdates()
 
@@ -135,7 +195,76 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
         return self.productionTools
 
+    def hideWritingActions(self, productionTools):
+        # Só para ver: saem do painel as ações que gravam no SAP ou no clone,
+        # "Finalizar", "Reportar problema" e "Editar metadados". O painel do
+        # versionamento abre só com o histórico (showVersioningPanel).
+        info = productionTools.getActivityWidget('Atividade:')
+        if info is not None:
+            info.hideButtons(True)
+        metadata = productionTools.getActivityWidget('Metadados de Edição:')
+        if metadata is not None and hasattr(metadata, 'editBtn'):
+            metadata.editBtn.setVisible(False)
+        # O menu de aquisição cria feições e a ferramenta de revisão grava a
+        # grade: os dois botões saem. As rotinas nem entram no painel
+        # (getActivityRoutines vazio só para ver).
+        data = productionTools.getActivityWidget('Dados:')
+        for buttonName in ('loadMenuBtn', 'loadReviewToolBtn'):
+            button = getattr(data, buttonName, None) if data is not None else None
+            if button is not None:
+                button.setVisible(False)
+
+    def getActivityRoutines(self):
+        # Rotinas (modelos do QGIS e estatística de regras) são do trabalho do
+        # operador: só para ver, o painel não as oferece.
+        if self.isReadOnly():
+            return []
+        return super().getActivityRoutines()
+
+    def loadMenu(self):
+        if self.refuseReadOnly('Menu de aquisição'):
+            return
+        return super().loadMenu()
+
+    def runRoutine(self, routineData):
+        if self.refuseReadOnly('Rotinas'):
+            return
+        return super().runRoutine(routineData)
+
+    def refuseReadOnly(self, action):
+        """True (com o aviso) quando a atividade está aberta só para ver."""
+        if not self.isReadOnly():
+            return False
+        self.showInfoMessageBox(
+            self.productionTools,
+            'Aviso',
+            '{0}: a atividade do operador está aberta só para ver. Para corrigir, pause a atividade ou transfira-a.'.format(action)
+        )
+        return True
+
+    def showReportErrorDialog(self):
+        if self.refuseReadOnly('Reportar problema'):
+            return
+        return super().showReportErrorDialog()
+
+    def saveBeforePause(self):
+        # Como no Finalizar: as camadas versionadas gravam no clone antes da
+        # pausa, porque o resetProject descarta o que estiver só na edição.
+        if self.isVersionedActivity():
+            failed = self.saveVersionedLayers()
+            if failed:
+                return failed
+        return super().saveBeforePause()
+
+    def getSapAuth(self):
+        # Aberta por outro plugin, o SAP é o da sessão dele.
+        if self.externalSession:
+            return (self.externalSession['servidor'], self.externalSession['token'])
+        return super().getSapAuth()
+
     def showEndActivityDialog(self):
+        if self.refuseReadOnly('Finalizar'):
+            return
         if self.isVersionedActivity():
             failed = self.saveVersionedLayers()
             if failed:
@@ -187,6 +316,10 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             )
             return
         withoutCorrection = stepTypeId == 2 and checkStep
+        # Prévia de conflitos (obra F4): o ensaio do merge diz quantos conflitos a
+        # integração vai trazer; o operador atualiza antes ou finaliza assim mesmo.
+        if self.isVersionedActivity() and not self.externalSession and not self.confirmConflictPreview():
+            return
         result = self.sap.showEndActivityDialog(withoutCorrection, stepTypeId)
         if not result:
             return
@@ -217,7 +350,12 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
     def getVersioningServiceBase(self):
         # Registra (ou renova) a conexão do provedor com o repasse do SAP, com o
-        # token do SAP lido a cada pedido e o novo login num 401.
+        # token do SAP lido a cada pedido e o novo login num 401. Aberta por
+        # outro plugin com a sessão dele, a conexão é a dessa sessão.
+        if self.externalSession:
+            server = self.externalSession['servidor']
+            camadas.conectar(server, self.externalSession['token'], self.externalSession['reautenticar'])
+            return camadas.base(self.sapActivity.getVersioning(), server)
         sapApi = self.sap.sapApi
         camadas.conectar(sapApi.getServer(), sapApi.getToken, sapApi._reAuth)
         return camadas.base(self.sapActivity.getVersioning(), sapApi.getServer())
@@ -227,7 +365,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         # SAP criou para a atividade (já recortado pela unidade de trabalho).
         serviceBase = self.getVersioningServiceBase()
         layers = [ l for l in self.sapActivity.getLayers() if l['nome'] in layerNames ]
-        loadedLayerIds, missing = camadas.abrirCamadas(serviceBase, self.sapActivity.getVersioning(), layers)
+        loadedLayerIds, missing = camadas.abrirCamadas(
+            serviceBase, self.sapActivity.getVersioning(), layers, somenteLeitura=self.isReadOnly()
+        )
         loadedLayers = core.QgsProject.instance().mapLayers()
         gaps = []
         for layerData in layers:
@@ -270,12 +410,6 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             )
             #self.changeStyleWidget.loadStyles(self.getActivityStyles(), defaultStyle)
 
-        """ matchAndApplyQmlStylesToLayers = self.processingFactoryDsgTools.createProcessing('MatchAndApplyQmlStylesToLayers', self)
-        matchAndApplyQmlStylesToLayers.run({
-            'layersQml': self.sapActivity.getLayersQml(styleName),
-            'layerIds': loadedLayerIds
-        }) """
-
         # Os domínios vêm do modelo do repositório: o provedor já entrega cada
         # campo de domínio com o editor ValueMap dos rótulos.
 
@@ -304,15 +438,6 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         else:
             # Caso não seja carregada nenhuma regra, o total de violações de regras é tornado 0.
             self.total_rule_violations = 0
-
-        """ assignConditionalStyleToLayers = self.processingFactoryDsgTools.createProcessing('AssignConditionalStyleToLayers', self)
-        assignConditionalStyleToLayers.run({
-            'conditionals': self.sapActivity.getLayerConditionalStyle(),
-            'layerIds': loadedLayerIds
-        }) """
-
-        # setRemoveDuplicateNodePropertyOnLayers = self.processingFactoryDsgTools.createProcessing('SetRemoveDuplicateNodePropertyOnLayers', self)
-        # setRemoveDuplicateNodePropertyOnLayers.run({'layerIds': loadedLayerIds})
 
         frameQuery = self.sapActivity.getFrameQuery()
         if not self.frameLoaded( frameQuery ):
@@ -361,15 +486,24 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             )
             self.qgis.setFieldsReadOnly( loadedLayerIds, ['subfase_id'], True )
 
-        self.prodToolsSettings.initSaveTimer()
+        readOnly = self.isReadOnly()
+        if not readOnly:
+            self.prodToolsSettings.initSaveTimer()
 
-        self.validateUserOperations.setWorkspaceWkt( self.sapActivity.getFrameWkt() )
+        # A moldura em EWKT, com o EPSG da unidade de trabalho: o verificador a
+        # leva ao SRC da camada antes de comparar (4.5.0).
+        self.validateUserOperations.setWorkspaceWkt( self.sapActivity.getWorkUnitGeometry() )
         self.validateUserOperations.setTraceableLayerIds( loadedLayerIds )
         self.validateUserOperations.start()
         self.canvasMonitoring.start()
-        self.startMicrocontrole(loadedLayerIds)
-
-        self.loadReviewTool()
+        if readOnly:
+            # Só para ver: o microcontrole grava no SAP em nome da atividade do
+            # operador, e a ferramenta de revisão grava a grade nova no clone.
+            # Nenhum dos dois liga para quem só olha.
+            self.stopMicrocontrole()
+        else:
+            self.startMicrocontrole(loadedLayerIds)
+            self.loadReviewTool()
 
         loadThemes = self.processingFactoryDsgTools.createProcessing('LoadThemes', self)
         for theme in self.sapActivity.getThemes():
@@ -429,6 +563,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         activity = self.sap.getActivityDataModel()
         if not (activity and activity.getData() and activity.isVersioned()):
             return []
+        # Projeto reaberto é sempre do próprio operador: a sessão de outro
+        # plugin não sobrevive ao projeto.
+        self.externalSession = None
         sapApi = self.sap.sapApi
         camadas.conectar(sapApi.getServer(), sapApi.getToken, sapApi._reAuth)
         reopened = []
@@ -436,21 +573,49 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             if camadas.ehVersionada(layer) and not layer.isValid():
                 layer.setDataSource(layer.source(), layer.name(), layer.providerType())
                 reopened.append(layer.id())
+        # O salvamento que ficou sem resposta (QGIS fechado depois do envio):
+        # o operador sabe se ele chegou antes de redesenhar (J3).
+        camadas.conferirSalvamentosPendentes(
+            camadas.base(activity.getVersioning(), sapApi.getServer()), activity.getVersioning().get('repo_id')
+        )
         return reopened
+
+    def askProjectPassword(self, user, server):
+        """Projeto reaberto (D6): a senha não está nele. Vale a do login desta sessão do
+        QGIS, do mesmo usuário; sem ela, o login é pedido de novo. None quando cancelado."""
+        rememberedUser, rememberedPassword = self.sap.getLoginCredentials()
+        if rememberedPassword and rememberedUser == user:
+            return rememberedPassword
+        password, accepted = QInputDialog.getText(
+            self.qgis.getMainWindow(),
+            'SAP Operador · entrar de novo',
+            'O projeto não guarda a senha do SAP. Senha de {0}:'.format(user),
+            QLineEdit.EchoMode.Password
+        )
+        return password if accepted and password else None
 
     def readProjectCallback(self):
         if self.productionTools:
             self.productionTools.close()
 
+        # D6 (4.5.0): a senha de um projeto antigo sai do projeto ao abri-lo.
+        self.qgis.removeProjectVariable('productiontools:password')
         user = self.qgis.getProjectVariable('productiontools:user')
-        password = self.qgis.getProjectVariable('productiontools:password')
         server = self.qgis.getSettingsVariable('productiontools:server')
-        if not(user and password and server):
+        if not(user and server):
+            return
+        password = self.askProjectPassword(user, server)
+        if not password:
+            self.showInfoMessageBox(
+                self.qgis.getMainWindow(),
+                'Aviso',
+                'Sem a senha, as camadas da atividade ficam fechadas. Entre pelo botão do SAP Operador para reabri-las.'
+            )
             return
 
         self.sap.setServer(server)
-        if self.prodToolsSettings.checkPluginUpdates():
-            return
+        # A atualização do plugin é conferida pelo UpdaterCtrl depois deste
+        # evento (checkUpdatesAfterEvent), já com o token do login abaixo.
         self.sap.authUser(user, password, server)
 
 
@@ -480,6 +645,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         return self.sapActivity.getWorkflows()
 
     def loadReviewTool(self):
+        # A ferramenta grava a grade nova no clone: não liga só para ver.
+        if self.refuseReadOnly('Ferramenta de revisão'):
+            return
         frameQuery = self.sapActivity.getFrameQuery()
         if not self.frameLoaded(frameQuery):
             self.qgis.loadInputData({
@@ -582,14 +750,85 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         if not self.isVersionedActivity():
             return
         from SAP_Operador.modules.versionamento.painel import VersioningPanel
+        # "Atualizar com o bloco" e "Conflitos pendentes" chamam o SAP pelo login
+        # deste plugin, na atividade do próprio operador: só para ver, ou aberta
+        # por outro plugin, os dois botões não aparecem.
+        own = not self.isReadOnly() and not self.externalSession and self.sap.getActivityDataModel() is self.sapActivity
         self.versioningPanel = VersioningPanel(
             self.qgis.getMainWindow(),
             utils.iface,
             self.getVersioningServiceBase(),
-            self.sapActivity.getVersioning()
+            self.sapActivity.getVersioning(),
+            conflicts=(lambda: self.sap.openPendingConflicts(self.versioningPanel)) if own else None,
+            somenteLeitura=self.isReadOnly(),
+            pull=(lambda: self.sap.updateVersionedActivity(self.versioningPanel)) if own else None,
+            divergence=self.sap.getDivergence if own else None,
+            presence=self.sap.getBlockPresence if own else None
         )
+        if own:
+            self.startDivergenceWatch()
         self.versioningPanel.show()
         return self.versioningPanel
+
+    def startDivergenceWatch(self):
+        """Aviso de divergência com o bloco depois de cada salvamento: os avisos de
+        salvamento do provedor (um por camada) viram um pedido só ao SAP, com
+        intervalo mínimo, sem relógio fixo (`conflitos.atividade.DivergenceWatch`)."""
+        if getattr(self, 'divergenceWatch', None) is not None:
+            return self.divergenceWatch
+        from SAP_Operador.modules.versionamento import provider as versioningProvider
+        from SAP_Operador.modules.versionamento.conflitos.atividade import DivergenceWatch
+        self.divergenceWatch = DivergenceWatch(self.sap.getDivergence, self.showDivergence)
+        self.lastDivergenceShown = None
+
+        def saved(source, kind, message):
+            if kind == 'saved' and self.isVersionedActivity() and not self.isReadOnly() and not self.externalSession:
+                self.divergenceWatch.request()
+        self._divergenceSlot = saved
+        versioningProvider.events.saveReport.connect(saved)
+        return self.divergenceWatch
+
+    def showDivergence(self, answer):
+        """Mostra a divergência no painel aberto e, quando o número muda, na barra de mensagens."""
+        from SAP_Operador.modules.versionamento.conflitos.atividade import divergence_count, divergence_text
+        panel = getattr(self, 'versioningPanel', None)
+        if panel is not None:
+            try:
+                panel.show_divergence(answer)
+            except RuntimeError:
+                pass
+        count = divergence_count(answer)
+        if count <= 0 or count == self.lastDivergenceShown:
+            self.lastDivergenceShown = count
+            return
+        self.lastDivergenceShown = count
+        try:
+            bar = utils.iface.messageBar()
+            widget = bar.createMessage('Versionamento', divergence_text(answer))
+            from qgis.PyQt.QtWidgets import QPushButton
+            button = QPushButton('Abrir o versionamento')
+            button.setObjectName('dsgDivergenceOpen')
+            button.clicked.connect(lambda _=False: self.showVersioningPanel())
+            widget.layout().addWidget(button)
+            bar.pushWidget(widget, core.Qgis.MessageLevel.Warning, 0)
+        except Exception:
+            pass
+
+    def confirmConflictPreview(self):
+        """Antes de finalizar: a prévia de conflitos do SAP. True segue para o finalizar;
+        "Atualizar com o bloco antes" atualiza e para; cancelar para."""
+        from SAP_Operador.modules.versionamento.conflitos.atividade import conflict_preview_decision, PreviewDialog
+        choice = conflict_preview_decision(self.sap.getConflictPreview, self.productionTools, PreviewDialog)
+        if choice == 'finish':
+            return True
+        if choice == 'update':
+            answer = self.sap.updateVersionedActivity(self.productionTools)
+            if answer.get('atualizado'):
+                from SAP_Operador.modules.versionamento import painel
+                painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
+            show = self.showErrorMessageBox if answer.get('erro') else self.showInfoMessageBox
+            show(self.productionTools, 'Aviso', answer.get('mensagem') or 'Atualização pedida.')
+        return False
 
     def saveVersionedLayers(self):
         # Finalização do versionado: salva tudo antes de chamar o finaliza. As

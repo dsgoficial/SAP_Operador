@@ -13,9 +13,13 @@ class ConvergencePoint(MapFunction):
         for data in parameters:
             layer =  data['layer']
             validFeatures = []
+            # Uma cópia do filtro por camada: o transform é no lugar, e aplicado
+            # sobre o filtro da camada anterior acumulava (canvas para SRC da 1ª
+            # camada, depois esse resultado tratado como canvas para a 2ª).
+            layerFilter = core.QgsGeometry(geometryFilter)
             ct = iface.mapCanvas().mapSettings().layerTransform( layer )
-            geometryFilter.transform(ct, core.QgsCoordinateTransform.ReverseTransform)
-            geometryFilterEngine = core.QgsGeometry.createGeometryEngine( geometryFilter.constGet() )
+            layerFilter.transform(ct, core.Qgis.TransformDirection.Reverse)
+            geometryFilterEngine = core.QgsGeometry.createGeometryEngine( layerFilter.constGet() )
             geometryFilterEngine.prepareGeometry()
             centroid = geometryFilterEngine.centroid()
             for feature in data['features']:

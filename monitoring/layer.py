@@ -1,4 +1,4 @@
-from qgis.core import QgsVectorLayer, QgsWkbTypes, QgsFeatureRequest
+from qgis.core import QgsVectorLayer, QgsWkbTypes, QgsFeatureRequest, QgsDistanceArea, QgsProject
 from qgis.PyQt import sip
 
 from SAP_Operador.timers.timer import Timer
@@ -28,6 +28,7 @@ class Layer:
         # Nome da tabela e fixo para a camada; resolve uma vez (nao por flush).
         self.table = tabelaDaCamada(layer)[1]
         self.buffer = MonitoringBuffer(BUFFER_KEY)
+        self.distance_area = self.make_distance_area(layer)
         self.changed_ids = set()
         self.updated_length = {}
         self.updated_vertices = {}
@@ -63,9 +64,43 @@ class Layer:
         self.updated_length = {}
         self.updated_vertices = {}
 
+    @staticmethod
+    def make_distance_area(layer):
+        """Medida elipsoidal em metros no SRC da camada.
+
+        O `comprimento` vai somado no SAP entre atividades de bases diferentes
+        (extração em 4674, edição em UTM): o geom.length() cru dava graus na
+        4674 e metros planos na UTM. Com o elipsoide do SRC (GRS80 para o
+        SIRGAS 2000), as duas saem em metros."""
+        distance_area = QgsDistanceArea()
+        crs = layer.crs()
+        if not crs.isValid():
+            return None
+        distance_area.setSourceCrs(crs, QgsProject.instance().transformContext())
+        acronym = crs.ellipsoidAcronym()
+        if not (acronym and distance_area.setEllipsoid(acronym)):
+            distance_area.setEllipsoid('GRS80')
+        if not distance_area.willUseEllipsoid():
+            return None
+        return distance_area
+
+    def measure_length(self, geom):
+        """Comprimento em metros: da linha, ou o perímetro do polígono."""
+        if geom is None or geom.isEmpty():
+            return 0
+        geom_type = geom.type()
+        if geom_type not in (QgsWkbTypes.GeometryType.LineGeometry, QgsWkbTypes.GeometryType.PolygonGeometry):
+            return 0
+        if self.distance_area is None:
+            # SRC inválido: sem elipsoide, fica a medida no SRC da camada.
+            return geom.length()
+        if geom_type == QgsWkbTypes.GeometryType.LineGeometry:
+            return self.distance_area.measureLength(geom)
+        return self.distance_area.measurePerimeter(geom)
+
     def on_geometry_change(self, featureId, newGeometry):
         self.changed_ids.add(featureId)
-        self.updated_length[featureId] = newGeometry.length()
+        self.updated_length[featureId] = self.measure_length(newGeometry)
         self.updated_vertices[featureId] = len(list(newGeometry.vertices()))
 
     def before_commit_changes(self):
@@ -80,7 +115,7 @@ class Layer:
                 self.updated_vertices.pop(featureId, None)
                 continue
             original_geom = original_feature.geometry()
-            original_length = original_geom.length()
+            original_length = self.measure_length(original_geom)
             original_vertices = len(list(original_geom.vertices()))
             self.geom_length += abs(self.updated_length[featureId] - original_length)
             self.geom_vertices += abs(self.updated_vertices[featureId] - original_vertices)
@@ -95,7 +130,7 @@ class Layer:
         if geom_type == QgsWkbTypes.GeometryType.PointGeometry:
             num_vertices += 1
         elif geom_type in (QgsWkbTypes.GeometryType.LineGeometry, QgsWkbTypes.GeometryType.PolygonGeometry):
-            length += geom.length()
+            length += self.measure_length(geom)
             num_vertices += len(list(geom.vertices()))
         return num_vertices, length
 

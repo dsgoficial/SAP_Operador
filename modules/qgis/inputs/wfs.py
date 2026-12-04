@@ -8,8 +8,13 @@ class Wfs(InputLayer):
         super(Wfs, self).__init__()
     
     def load(self, fileData):
+        # O ProdToolsCtrl.loadActivityInputs chama um load por insumo, com o
+        # dicionário que o SAP manda ({id, nome, caminho, epsg,
+        # tipo_insumo_id, caminho_padrao}); iterar o dicionário dava as chaves,
+        # e o d['caminho'] numa string quebrava. A lista segue aceita.
+        items = fileData if isinstance(fileData, (list, tuple)) else [fileData]
         unloadedFiles = []
-        for d in fileData:
+        for d in items:
             layer = core.QgsVectorLayer(d['caminho'], d['nome'], 'WFS')
             if not layer.isValid():
                 unloadedFiles.append(d)

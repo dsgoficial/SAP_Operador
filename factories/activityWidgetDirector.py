@@ -1,4 +1,3 @@
-from SAP_Operador.widgets.selectItems import SelectItems
 
 class ActivityWidgetDirector:
 
@@ -40,16 +39,3 @@ class ActivityWidgetDirector:
         builder.setController(controller)
         builder.setRoutines(controller.getActivityRoutines())
         builder.adjustWidgets()
-
-    def constructLoadLocalActivityWidgetBuilder(self, builder, controller):
-        builder.setController(controller)
-        
-        workspacesSelectItems = SelectItems('Áreas de trabalho:')
-        workspacesSelectItems.addItems(controller.getActivityWorkspaces())
-
-        layersSelectItems = SelectItems('Camadas:')
-        layersSelectItems.addItems(controller.getActivityLayers())
-
-        builder.setStyleNames(controller.getActivityStyles())
-        builder.setWorkspaceSelectItems(workspacesSelectItems)
-        builder.setLayersSelectItems(layersSelectItems)

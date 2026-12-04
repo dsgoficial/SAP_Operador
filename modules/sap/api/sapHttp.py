@@ -13,6 +13,14 @@ class VersioningConflict(Exception):
         super().__init__(message)
         self.answer = answer
 
+class SapHttpError(Exception):
+    """Recusa do SAP com o status HTTP (`status`): quem chama distingue a rota
+    ausente (404 de servidor anterior) do resto. A mensagem é a do servidor."""
+    def __init__(self, message, status=0):
+        super().__init__(message)
+        self.status = status
+
+
 class SapHttp(ISapApi):
 
     def __init__(self):
@@ -156,8 +164,8 @@ class SapHttp(ISapApi):
         # produção: a frase do servidor diz o que houve.
         message = self._serverMessage(response)
         if response.status_code == 404 and not message:
-            raise Exception('Servidor não encontrado!')
-        raise Exception(message or 'Erro {0} no servidor SAP.'.format(response.status_code))
+            raise SapHttpError('Servidor não encontrado!', 404)
+        raise SapHttpError(message or 'Erro {0} no servidor SAP.'.format(response.status_code), response.status_code)
 
     def httpPutJson(self, url, postData):
         headers = {
@@ -268,6 +276,71 @@ class SapHttp(ISapApi):
             postData={'metadados': metadados}
         )
         return response.json()['message']
+
+    # Ferramenta de conflito (obra F1 a F4, contrato de 2026-12-03): rotas do SAP
+    # sob /api/versionamento, que repassam o serviço com o nome do usuário no
+    # lugar do uuid. Devolvem o `dados` do envelope; rota ausente (servidor
+    # anterior) sai como SapHttpError com status 404.
+
+    def _versioningUrl(self, path, **params):
+        from urllib.parse import quote, urlencode
+        parts = [quote(str(part), safe='') for part in path]
+        url = '{0}/versionamento/{1}'.format(self.getServer(), '/'.join(parts))
+        return url + ('?' + urlencode(params) if params else '')
+
+    def _data(self, response):
+        try:
+            answer = response.json()
+        except ValueError:
+            return None
+        return answer.get('dados') if isinstance(answer, dict) and 'dados' in answer else answer
+
+    def getConflictPreview(self, activityId):
+        """Ensaio do merge do clone no bloco, sem sessão: {conflicts, features, by_kind, by_class}."""
+        return self._data(self.httpGet(self._versioningUrl(['atividade', activityId, 'previa_conflitos'])))
+
+    def getDivergence(self, activityId):
+        """Feições do bloco alteradas na área da atividade desde a última atualização: {changed, by_class, since_generation}."""
+        return self._data(self.httpGet(self._versioningUrl(['atividade', activityId, 'divergencia'])))
+
+    def getSessionItems(self, activityId, params=None):
+        """Itens da sessão de conflito da atividade, com o nome do operador em `ours_meta`/`theirs_meta`."""
+        return self._data(self.httpGet(self._versioningUrl(['atividade', activityId, 'sessao', 'itens'], **(params or {}))))
+
+    def getSessionDecisions(self, activityId):
+        """Decisões já gravadas na sessão de conflito da atividade (append-only)."""
+        return self._data(self.httpGet(self._versioningUrl(['atividade', activityId, 'sessao', 'decisoes'])))
+
+    def putSessionItemReview(self, activityId, dataset, dsgId, reviewed, note=None):
+        """Marca "revisado" (com nota) num item da sessão da atividade."""
+        return self._data(self.httpPutJson(
+            self._versioningUrl(['atividade', activityId, 'sessao', 'itens', dataset, dsgId, 'revisao']),
+            {'reviewed': bool(reviewed), 'note': note}
+        ))
+
+    def putSessionCursor(self, activityId, dataset, dsgId):
+        """Guarda a posição na fila de conflitos da sessão da atividade."""
+        return self._data(self.httpPutJson(
+            self._versioningUrl(['atividade', activityId, 'sessao', 'cursor']), {'class': dataset, 'dsg_id': dsgId}
+        ))
+
+    def getBlockPresence(self, blockId):
+        """GeoJSON 4326 das UTs do bloco com clone vivo e salvamento não integrado."""
+        return self._data(self.httpGet(self._versioningUrl(['bloco', blockId, 'presenca'])))
+
+    def getLotConflicts(self, lotId):
+        """Conflitos por tipo, operador e idade da sessão mais velha, no lote."""
+        return self._data(self.httpGet(self._versioningUrl(['lote', lotId, 'conflitos'])))
+
+    def getBlockConflicts(self, blockId):
+        """Conflitos por tipo, operador e idade da sessão mais velha, no bloco."""
+        return self._data(self.httpGet(self._versioningUrl(['bloco', blockId, 'conflitos'])))
+
+    def exportConflicts(self, level, levelId, formato='geojson'):
+        """Conflitos de `level` ('atividade', 'bloco' ou 'lote') em GeoJSON ou CSV (o texto da resposta)."""
+        if formato not in ('geojson', 'csv'):
+            raise ValueError('Formato de exportação: geojson ou csv.')
+        return self.httpGet(self._versioningUrl([level, levelId, 'exportar_conflitos'], formato=formato)).text
 
     def getEditionJson(self, versaoUuid):
         # No SAP 3.0 o parâmetro da rota é o uuid da VERSÃO (acervo.versao.uuid_versao):

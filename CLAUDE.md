@@ -6,7 +6,7 @@ Plugin QGIS 4.x para gerenciamento de produção cartográfica da DSG (Diretoria
 
 - **QGIS 4.0+** com PyQt6
 - **Python 3.9+**
-- **PostgreSQL** via `psycopg2`, só no modo local (o pacote em `public.sap_local` do banco local do login)
+- **Sem PostgreSQL** desde a 4.5.0: o modo campo lê tudo do GeoPackage de campo (pacote na tabela `sap_campo`, contrato em `modules/versionamento/sapcampo.py`)
 - **HTTP/REST** via `requests`
 - Integração opcional: DSGTools (o FME saiu na 4.3.0)
 
@@ -18,7 +18,7 @@ config.py                # NAME e VERSION
 metadata.txt             # Metadados do plugin QGIS
 controllers/             # Controllers (MVC) - lógica de negócio
   remoteProdToolsDockCtrl.py  # Atividades remotas (SAP HTTP)
-  localProdToolsDockCtrl.py   # Atividades locais (pacote em public.sap_local, camadas do GeoPackage de campo)
+  localProdToolsDockCtrl.py   # Atividades locais ("Abrir campo": pacote na `sap_campo` e camadas do GeoPackage de campo)
   loginCtrl.py                # Autenticação
   prodToolsSettingsCtrl.py    # Configurações e menu
 factories/               # Factories, Singletons e Builders
@@ -82,7 +82,7 @@ Usar scripts em `.dev/` para criar symlink do repositório para o diretório de 
 
 ### Testes
 
-Testes automatizados no QGIS 4 real, sem interface, em `tests/versionamento/`: `prova_qgis.py` (cenários `versionado` e `recusa`) e `prova_campo.py` (`campo` e `recusa`), rodados por `python-qgis.bat` com `QT_QPA_PLATFORM=offscreen` e `DSGTOOLS_PATH`; o uso está no cabeçalho de cada um. O resto do plugin ainda se testa à mão dentro do QGIS.
+Testes automatizados no QGIS 4 real, sem interface, em `tests/versionamento/`: `prova_qgis.py` (cenários `versionado`, `recusa`, `gerente` e `moldura`) e `prova_campo.py` (`campo` e `recusa`) e `prova_operador.py` (`reportar`, `grade`, `insumos`, `ferramentas`, `microcontrole` e `atualizador`), rodados por `python-qgis.bat` com `QT_QPA_PLATFORM=offscreen` e `DSGTOOLS_PATH`; o uso está no cabeçalho de cada um. O resto do plugin ainda se testa à mão dentro do QGIS.
 
 ## Comandos úteis
 

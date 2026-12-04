@@ -1,5 +1,14 @@
 """Servidor FALSO do SAP 3.0 com o repasse do versionamento, para as provas do plugin.
 
+Ferramenta de conflito (obra F1 a F4, contrato de 2026-12-03): os itens levam
+`ours_meta`/`theirs_meta` e `review`; a sessão guarda a posição (`cursor`);
+o resolve aceita `choice: "both"` na inclusão concorrente (com `renumbered`)
+e recusa as identidades de `recusar_resolve`; `GET .../decisions`; as rotas do
+SAP `atividade/:id/previa_conflitos`, `divergencia`, `sessao/decisoes`,
+`sessao/cursor`, `sessao/itens/:classe/:dsg_id/revisao` e `bloco/:id/presenca`
+(rota ausente: 404, como o servidor anterior); e o recibo do salvamento
+`GET /repos/{repo}/saves/{request_id}` com a capability `save_receipt_read`.
+
 Responde, só em memória e só no endereço de loopback que o sistema escolher,
 às rotas que o SAP Operador usa numa atividade versionada (tipo 4) e no
 pacote de um servidor antigo, do tipo 2 (modo `recusa`), que o plugin recusa: login, `distribuicao/verifica`, `distribuicao/finaliza` (409 com
@@ -143,12 +152,70 @@ class Estado:
         self.saves=[]; self.history=[]; self.lineage={}
         base={'id':self.f1,'properties':{'nome':'Lago A','tipo_massa_dagua':1,'subfase_id':7},'geometry':square(-51.0,-30.0)}
         self.items=[{'dataset':'cobter_massa_dagua_a','feature_id':self.f1,'status':'conflict',
-                     'conflicts':[{'field':'nome','reason':'both_changed'}],'base':base,
+                     'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],'base':base,
                      'ours':dict(copy.deepcopy(base),properties=dict(base['properties'],nome='Lago A do bloco')),
                      'theirs':dict(copy.deepcopy(base),properties=dict(base['properties'],nome='Lago A da atividade')),'result':None}]
         self.decisoes=[]; self.resolucoes_recusadas=[]; self.linhagens_recusadas=[]; self.finalizacoes=[]; self.microcontrole=[]
         # Ajuste do pacote antes de responder (variantes de tipo e de campos).
         self.ajuste=None
+        # "Atualizar com o bloco" (POST /api/versionamento/atividade/:id/atualizar,
+        # ciclo_atividade.js `atualizar`): cada pedido fica em `atualizacoes`; com
+        # item em conflito e a sessão no clone, 409 como o `finaliza`; sem, o pull
+        # aplica `pull_mudancas` ({dataset: {id: feição}}) e sobe a geração.
+        self.atualizacoes=[]; self.pull_mudancas={}
+        # A sessão com conflito que o SAP guarda no repositório da atividade, lida
+        # por GET /api/versionamento/atividade/:id/sessao (rota pedida ao S1);
+        # `rota_sessao` False responde 404, como o servidor sem a rota.
+        self.sessao_guardada=None; self.rota_sessao=True
+        # Idempotência do salvamento (save.rs `replay`): request_id -> (resumo, resposta).
+        self.pedidos_salvamento={}
+        # Ferramenta de conflito (obra F1 a F4, contrato de 2026-12-03) ------------------
+        # Posição na fila (`PUT .../sessions/{sid}/cursor`, devolvida no GET da sessão),
+        # cada PUT em `cursores`; revisões em `revisoes` (o `review` fica no item).
+        self.cursor=None; self.cursores=[]; self.revisoes=[]; self.renumeradas={}
+        # "Ficar com as duas" (choice 'both'): False responde 400, como o serviço sem ele.
+        self.aceita_ambas=True
+        # Identidades cujo resolve o serviço recusa (409), para a parada no lote.
+        self.recusar_resolve=set()
+        # Rotas do SAP sob /api/versionamento: None (ou False) responde 404, como o servidor anterior.
+        self.previa=None; self.divergencia=None; self.presenca=None; self.rotas_sessao_sap=True
+        self.divergencias_pedidas=0; self.previas_pedidas=0; self.itens_sap=0
+        # Recibo do salvamento (`GET /repos/{repo}/saves/{request_id}`, capability
+        # `save_receipt_read`): `com_recibo` declara a capability; `so_recibo` faz a
+        # lista de salvamentos e a leitura por identidade falharem (503): com a geração
+        # já mudada por outro salvamento, só o recibo responde. `recibo_em` é o `at`
+        # da revisão no recibo.
+        self.com_recibo=False; self.so_recibo=False; self.recibo_em='2026-12-03T17:42:00Z'
+        # As capabilities da ferramenta de conflito no /info (serviço 3.56.0); False é o serviço anterior.
+        self.capacidades_conflito=True
+
+    def itens_da_sessao(self,q,pull,nomes=False):
+        """A página de itens como o serviço (`kind` em cada conflito, `both_allowed` na inclusão
+        concorrente) ou, com `nomes`, como o SAP (`nome` ao lado de `actor` nos `*_meta`, null
+        para o ator fora do SAP)."""
+        def meta(value):
+            if not isinstance(value,dict): return value
+            value={'actor':value.get('actor'),'at':value.get('at'),**({'nome':value.get('nome')} if nomes else {})}
+            return value
+        out=[]
+        for i in self.items:
+            if q.get('conflicts')=='true' and i['status']!='conflict': continue
+            item=dict(i,conflicts=[dict(c,kind=c.get('kind') or str(c.get('reason') or '').split(':',1)[0]) for c in i.get('conflicts') or []],
+                      ours_meta=meta(i.get('ours_meta')),theirs_meta=meta(i.get('theirs_meta')))
+            if item.get('base') is None and any(c['kind']=='concurrent_insert' for c in item['conflicts']) and 'both_allowed' not in item:
+                item['both_allowed']=self.aceita_ambas
+            if pull: item=dict(item,ours=item['theirs'],theirs=item['ours'],ours_meta=item.get('theirs_meta'),theirs_meta=item.get('ours_meta'))
+            out.append(item)
+        return {'items':out,'next':None,'counts':{'conflict':sum(1 for i in self.items if i['status']=='conflict')}}
+
+    def registrar_decisao(self,body,renumbered=None):
+        self.decisoes.append(body); self.renumeradas[id(body)]=renumbered
+
+    def decisoes_da_sessao(self):
+        return [{'class':d.get('dataset'),'dsg_id':d.get('id'),'actor':str(uuid.UUID(int=1)),'nome':'Sd Teste',
+                 'at':'2026-12-03T1'+str(min(9,n))+':00:00Z','reason':d.get('reason'),
+                 'outcome':d.get('choice') or ('delete' if d.get('delete') else 'state'),'renumbered':self.renumeradas.get(id(d))}
+                for n,d in enumerate(self.decisoes)]
 
     # pacote ---------------------------------------------------------------------
     def pacote(self):
@@ -183,6 +250,7 @@ class Estado:
         if self.modo=='versionado':
             dados['versionamento']={'repo_id':self.atividade,'servico':SERVICE,'papel':'atividade',
                                     'datasets':[{'schema':'edgv','nome':n,'dataset':n} for n in self.specs]}
+            if getattr(self,'bloco_id',None) is not None: dados['versionamento']['bloco_id']=self.bloco_id
         else:
             # Tipo 2 de um servidor antigo: banco de produção fictício (domínio
             # reservado .invalid) e a credencial efêmera.
@@ -212,6 +280,21 @@ class Estado:
         return rows[:limit],nxt
 
     def save(self,repo,body):
+        # Como o serviço (save.rs `replay`): o mesmo request_id com o mesmo
+        # conteúdo devolve a resposta guardada sem gravar; com outro conteúdo,
+        # 409 `request_reused`. A conferência vem antes da geração.
+        request_id=body.get('request_id')
+        digest=hashlib.sha256(json.dumps(body,sort_keys=True,ensure_ascii=False).encode('utf-8')).hexdigest()
+        if request_id in self.pedidos_salvamento:
+            kept,answer=self.pedidos_salvamento[request_id]
+            if kept==digest: return 200,answer
+            return 409,{'error':'Pedido de salvamento '+str(request_id)+' já foi usado com outro conteúdo; nada foi gravado. '
+                        'Envie cada salvamento novo com um identificador novo.','code':'request_reused'}
+        status,answer=self._save(repo,body)
+        if status==200 and request_id: self.pedidos_salvamento[request_id]=(digest,answer)
+        return status,answer
+
+    def _save(self,repo,body):
         dataset=body['dataset']
         if body.get('expected_generation')!=self.generation:
             return 409,{'error':'Geração vencida.','code':'stale_generation'}
@@ -326,6 +409,26 @@ class Handler(BaseHTTPRequestHandler):
                                            'dados':{'sessao_id':estado.sessao,'repo_id':estado.sessao_repo,
                                                     'conflitos':[{'dataset':i['dataset'],'id':i['feature_id']} for i in pending]}})
                 return self._send(200,{'version':'3.32.0','success':True,'message':'Atividade finalizada com sucesso.'})
+            if path.startswith('/api/versionamento/atividade/') and path.endswith('/atualizar') and method=='POST':
+                estado.atualizacoes.append(path)
+                pending=[i for i in estado.items if i['status']=='conflict']
+                if pending and estado.sessao_repo==estado.atividade:
+                    estado.sessao_guardada={'sessao_id':estado.sessao,'repo_id':estado.atividade}
+                    return self._send(409,{'version':'3.32.0','success':False,'message':'Há '+str(len(pending))+' conflito(s) entre o seu trabalho e o que já foi integrado.',
+                                           'dados':{'sessao_id':estado.sessao,'repo_id':estado.atividade,'conflitos':len(pending)}})
+                for dataset,changes in estado.pull_mudancas.items():
+                    for identity,feature in changes.items(): estado.features[dataset][identity]=copy.deepcopy(feature)
+                if estado.pull_mudancas: estado.generation+=1
+                estado.pull_mudancas={}; estado.sessao_guardada=None
+                return self._send(200,{'version':'3.32.0','success':True,'message':'Clone da atividade atualizado',
+                                       'dados':{'repo_id':estado.atividade,'sessao_id':estado.sessao}})
+            if path.startswith('/api/versionamento/atividade/') and path.endswith('/sessao') and method=='GET':
+                if not estado.rota_sessao:
+                    return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
+                return self._send(200,{'version':'3.32.0','success':True,'message':'ok','dados':estado.sessao_guardada})
+            if path.startswith('/api/versionamento/atividade/') or path.startswith('/api/versionamento/bloco/'):
+                found=self._conflitos_sap(method,path,body)
+                if found is not None: return found
             if path.startswith('/api/microcontrole/'):
                 estado.microcontrole.append(body)
                 return self._send(200,{'version':'3.32.0','success':True,'message':'ok'})
@@ -333,11 +436,58 @@ class Handler(BaseHTTPRequestHandler):
                 return self._service(method,path[len(SERVICE):],q,body)
             return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
 
+    def _conflitos_sap(self,method,path,body):
+        """Rotas do SAP da ferramenta de conflito (contrato de 2026-12-03): True quando respondeu,
+        None quando não é uma delas."""
+        estado=self.estado; parts=path.strip('/').split('/')[2:]  # depois de api/versionamento
+        envelope=lambda dados:self._send(200,{'version':'3.56.0','success':True,'message':'ok','dados':dados}) or True
+        ausente=lambda:self._send(404,{'message':'Rota ausente no servidor falso: '+path}) or True
+        if parts[0]=='bloco' and parts[2:]==['presenca'] and method=='GET':
+            return envelope(estado.presenca) if estado.presenca is not None else ausente()
+        if parts[0]!='atividade' or len(parts)<3: return None
+        rest=parts[2:]
+        if rest==['previa_conflitos'] and method=='GET':
+            estado.previas_pedidas+=1
+            return envelope(estado.previa) if estado.previa else ausente()
+        if rest==['divergencia'] and method=='GET':
+            estado.divergencias_pedidas+=1
+            if estado.divergencia==409:
+                return self._send(409,{'version':'3.56.0','success':False,'message':'A atividade não tem clone vivo.'}) or True
+            return envelope(estado.divergencia) if estado.divergencia else ausente()
+        if rest[:1]!=['sessao'] or not estado.rotas_sessao_sap: return None if rest[:1]!=['sessao'] else ausente()
+        if rest==['sessao','itens'] and method=='GET':
+            from urllib.parse import parse_qs,urlsplit
+            q={k:v[-1] for k,v in parse_qs(urlsplit(self.path).query).items()}
+            estado.itens_sap+=1
+            return envelope(dict(estado.itens_da_sessao(q,estado.sessao_repo==estado.atividade,nomes=True),session_id=estado.sessao))
+        if rest==['sessao','decisoes'] and method=='GET':
+            return envelope({'decisions':estado.decisoes_da_sessao()})
+        if rest==['sessao','cursor'] and method=='PUT':
+            estado.cursor={'class':body.get('class'),'dsg_id':body.get('dsg_id')}; estado.cursores.append(('sap',dict(estado.cursor)))
+            return envelope({'cursor':estado.cursor})
+        if len(rest)==5 and rest[:2]==['sessao','itens'] and rest[4]=='revisao' and method=='PUT':
+            return self._revisar(rest[2],rest[3],body,'sap',envelope)
+        return ausente()
+
+    def _revisar(self,dataset,identity,body,via,send):
+        from urllib.parse import unquote
+        estado=self.estado; dataset=unquote(dataset); identity=unquote(identity)
+        item=next((i for i in estado.items if i['dataset']==dataset and i['feature_id']==identity),None)
+        if item is None: return self._send(404,{'error':'Item ausente na sessão.'}) or True
+        review={'reviewed':bool(body.get('reviewed')),'note':body.get('note'),'by':str(uuid.UUID(int=1)),'nome':'Sd Teste',
+                'at':'2026-12-03T15:00:00Z'}
+        item['review']=review; estado.revisoes.append((via,dataset,identity,dict(review)))
+        return send({'review':review})
+
     def _service(self,method,path,q,body):
         estado=self.estado
         if path=='/info':
             return self._send(200,{'service':{'version':'falso'},'auth':'sap','identity':'sap',
-                                   'capabilities':REQUIRED+['features_dsgp1','repository_model','save_violations','lineage','history_operation'],
+                                   'capabilities':REQUIRED+['features_dsgp1','repository_model','save_violations','lineage','history_operation']+
+                                                  (['session_item_meta','session_review','session_cursor','resolve_both',
+                                                    'decision_history','merge_preview','divergence','save_count']
+                                                   if estado.capacidades_conflito else [])+
+                                                  (['save_receipt_read'] if estado.com_recibo else []),
                                    'limits':{'batch_operations':1000}})
         parts=path.strip('/').split('/')
         if parts[0]!='repos' or len(parts)<3:
@@ -348,6 +498,16 @@ class Handler(BaseHTTPRequestHandler):
         if repo==estado.bloco and rest[0]!='sessions':
             return self._send(403,{'error':'O operador só lê sessões no repositório pai.'})
         key=(method,rest[0])
+        if estado.so_recibo and ((key==('GET','saves') and len(rest)==1) or (key==('GET','features') and q.get('ids'))):
+            return self._send(503,{'error':'Indisponível no servidor falso (só o recibo responde).'})
+        if key==('GET','saves') and len(rest)==2:
+            # Recibo do salvamento (save.rs `receipt`): 200 com o status e a revisão, 404 sem recibo.
+            from urllib.parse import unquote
+            request_id=unquote(rest[1])
+            if request_id not in estado.pedidos_salvamento:
+                return self._send(404,{'error':'Pedido de salvamento '+request_id+' sem recibo neste repositório: o salvamento não chegou.'})
+            return self._send(200,{'repo_id':repo,'generation':estado.generation,'request_id':request_id,'revision':'r1',
+                                   'actor':str(uuid.UUID(int=1)),'at':estado.recibo_em,'message':None})
         if key==('GET','datasets'): return self._send(200,{'datasets':list(estado.specs.values())})
         if key==('GET','model'):
             if q.get('known')=='d'*64: return self._send(200,{'model':{'digest':'d'*64,'unchanged':True},'required':{}})
@@ -365,6 +525,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200,encode_page(estado.specs[q['dataset']],rows,estado.generation,nxt),MEDIA_TYPE)
             return self._send(200,{'generation':estado.generation,'next':nxt,'items':[{'feature':f} for f in rows]})
         if key==('POST','features'): return self._send(*estado.save(repo,body))
+        if key==('GET','saves'):
+            # O último salvamento do clone (save.rs `saves`): as identidades que tocou.
+            last=estado.saves[-1] if estado.saves else None
+            undo=None if last is None else {'listed':[{'dataset':last['dataset'],'id':i} for i in last['before']],
+                                            'features':len(last['before']),'kind':'save'}
+            return self._send(200,{'undo':undo,'generation':estado.generation})
+        if key==('GET','sessions') and len(rest)==1:
+            # As sessões cujo destino é este repositório (sync_ops.rs `sessions`).
+            rows=[{'id':estado.sessao,'mode':'pull' if repo==estado.atividade else 'push','state':'prepared',
+                   'target_id':repo}] if repo==estado.sessao_repo else []
+            return self._send(200,{'sessions':rows,'next':None})
         if key==('POST','undo'): return self._send(*estado.undo(body))
         if key==('GET','history'):
             events=[e for e in estado.history if e['dataset']==q.get('dataset') and (not q.get('id') or e['feature_id']==q['id'])]
@@ -382,12 +553,34 @@ class Handler(BaseHTTPRequestHandler):
             # merge mora no bloco, com os lados ao contrário.
             pull=repo==estado.atividade
             if method=='GET' and len(rest)==2:
+                conflicts=sum(1 for i in estado.items if i['status']=='conflict')
                 return self._send(200,{'id':estado.sessao,'mode':'pull' if pull else 'push','state':'prepared',
-                                       'target_id':repo,'source_id':estado.bloco if pull else estado.atividade})
+                                       'target_id':repo,'source_id':estado.bloco if pull else estado.atividade,
+                                       'counts':{'conflict':conflicts} if conflicts else {},'cursor':estado.cursor})
             if method=='GET' and rest[2:]==['items']:
-                items=[i for i in estado.items if q.get('conflicts')!='true' or i['status']=='conflict']
-                if pull: items=[dict(i,ours=i['theirs'],theirs=i['ours']) for i in items]
-                return self._send(200,{'items':items,'next':None,'counts':{'conflict':sum(1 for i in estado.items if i['status']=='conflict')}})
+                return self._send(200,estado.itens_da_sessao(q,pull))
+            if method=='PUT' and rest[2:]==['cursor']:
+                estado.cursor={'class':body.get('class'),'dsg_id':body.get('dsg_id')}; estado.cursores.append(('servico',dict(estado.cursor)))
+                return self._send(200,{'cursor':estado.cursor})
+            if method=='PUT' and len(rest)==6 and rest[2]=='items' and rest[5]=='review':
+                return self._revisar(rest[3],rest[4],body,'servico',lambda answer:self._send(200,answer))
+            if method=='GET' and rest[2:]==['decisions']:
+                return self._send(200,{'decisions':estado.decisoes_da_sessao()})
+            if method=='POST' and rest[2:]==['resolve'] and body.get('choice')=='both':
+                # "Ficar com as duas" (contrato de 2026-12-03): só na inclusão concorrente.
+                item=next(i for i in estado.items if i['feature_id']==body['id'] and i['dataset']==body['dataset'])
+                inclusion=item.get('base') is None and any(c.get('reason')=='concurrent_insert' for c in item.get('conflicts') or [])
+                if 'result' in body or 'delete' in body:
+                    return self._send(400,{'error':'choice "both" não leva result nem delete.'})
+                if not estado.aceita_ambas or not inclusion:
+                    return self._send(400,{'error':'Escolha "both" só vale na inclusão concorrente.' if estado.aceita_ambas else
+                                           'Parâmetro choice desconhecido.'})
+                novo=_id(); renumbered={'from':body['id'],'to':novo}
+                item['status']='resolved'; item['result']=item['ours']; estado.registrar_decisao(body,renumbered)
+                return self._send(200,{'resolved':True,'id':body['id'],'renumbered':renumbered})
+            if method=='POST' and rest[2:]==['resolve'] and body.get('id') in estado.recusar_resolve:
+                estado.resolucoes_recusadas.append(body)
+                return self._send(409,{'error':'Resolução recusada pelo modelo do repositório (servidor falso).'})
             if method=='POST' and rest[2:]==['resolve']:
                 # Como o serviço real: `reason` ausente é 404 (sync_ops.rs `resolve`),
                 # e o que não é texto, ou é texto em branco, 409 (exchange.rs `resolve`).

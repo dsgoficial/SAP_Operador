@@ -7,7 +7,9 @@ class BrowserUrl(InputData):
         super(BrowserUrl, self).__init__()
     
     def load(self, fileData):
-        for d in fileData:
+        # Um insumo por chamada (o dicionário do SAP), como no WFS.
+        items = fileData if isinstance(fileData, (list, tuple)) else [fileData]
+        for d in items:
             url = d['caminho']
             try:
                 webbrowser.get('firefox').open(url)

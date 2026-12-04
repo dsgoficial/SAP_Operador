@@ -18,12 +18,25 @@ class SelectError(QgsMapToolIdentify, MapTool):
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.rubberBand = None
         self.snapCursorRubberBand = None
-        self.transform = core.QgsCoordinateTransform(
-            iface.mapCanvas().mapSettings().destinationCrs(), 
-            core.QgsCoordinateReferenceSystem("EPSG:4326"),
-            core.QgsProject.instance()
-        )
+        # Os pontos ficam no SRC do canvas, o mesmo do rubber band; a passagem
+        # para 4326 acontece só no execute(), com o SRC do canvas daquele
+        # momento (a ferramenta é singleton e o SRC do projeto muda entre
+        # atividades: um transform fixado no __init__ envelhece).
         self.initVariable()
+
+    @staticmethod
+    def toEwkt4326(points, canvasCrs, transformContext=None):
+        """EWKT do polígono em 4326 a partir dos pontos no SRC do canvas."""
+        destCrs = core.QgsCoordinateReferenceSystem('EPSG:4326')
+        geometry = QgsGeometry.fromPolygonXY([points])
+        if canvasCrs.isValid() and canvasCrs != destCrs:
+            transform = core.QgsCoordinateTransform(
+                canvasCrs,
+                destCrs,
+                transformContext if transformContext is not None else core.QgsProject.instance().transformContext()
+            )
+            geometry.transform(transform)
+        return 'SRID=4326;{}'.format(geometry.asWkt())
 
     def initVariable(self):
         self.points = []
@@ -45,7 +58,8 @@ class SelectError(QgsMapToolIdentify, MapTool):
         for itheta in range(nPoints+1):
             theta = itheta*(2.0*math.pi/nPoints)
             point = core.QgsPointXY(x+r*math.cos(theta), y+r*math.sin(theta))
-            self.rubberBand.addPoint(self.transform.transform(point))
+            # O rubber band desenha no SRC do canvas, sem transformar.
+            self.rubberBand.addPoint(point)
             self.points.append(point)
         self.rubberBand.closePoints()
 
@@ -101,7 +115,8 @@ class SelectError(QgsMapToolIdentify, MapTool):
     def execute(self):
         if len(self.points) < 3:
             return
-        errorPolygon = 'SRID=4326;{}'.format(
-            QgsGeometry.fromPolygonXY([self.points]).asWkt()
+        errorPolygon = self.toEwkt4326(
+            self.points,
+            iface.mapCanvas().mapSettings().destinationCrs()
         )
         self.selected.emit(errorPolygon)

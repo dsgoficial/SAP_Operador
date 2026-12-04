@@ -4,15 +4,9 @@ from collections import OrderedDict
 from SAP_Operador.controllers.prodToolsCtrl import ProdToolsCtrl
 from qgis import core, gui, utils
 
-import os
-import json
-
-from SAP_Operador.postgresql import Postgresql
-from SAP_Operador.modules.versionamento import camadas, campo
+from SAP_Operador.modules.versionamento import camadas, campo, sapcampo
 from SAP_Operador.modules.versionamento.regras import aplicarRegrasDeFormatacao, estatisticaDeRegras
 from SAP_Operador.modules.sap.dataModels.sapActivityLocal import SapActivityLocal
-from qgis.PyQt import QtWidgets
-import psycopg2
 
 
 class LocalProdToolsDockCtrl(ProdToolsCtrl):
@@ -41,46 +35,42 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
             canvasMonitoring=canvasMonitoring,
         )
 
-    def authUser(self, dbusername, dbpassword, dbhost, dbport, dbnam):
-        pg = Postgresql(dbnam, dbusername, dbhost, dbport, dbpassword)
+    # "Abrir campo" (4.5.0): o modo campo lê TUDO do GeoPackage de campo, sem
+    # PostgreSQL local. O pacote mora na tabela `sap_campo` do arquivo, que o
+    # SAP Gerente grava no "Preparar campo", e o SHA-256 do arquivo pronto, em
+    # `<arquivo>.sha256` ao lado (contrato em `modules/versionamento/sapcampo.py`).
+
+    def authUser(self, fieldFile):
+        # Lê o pacote e confere o arquivo ANTES do painel: SHA-256 (só antes da
+        # primeira abertura), `repo_id` do pacote e clone não encerrado. A
+        # conferência vem antes do quadro "Controle", que muda os bytes.
         try:
-            pg.execute(
-                '''
-                    SELECT * FROM public.sap_local;
-                ''',
-                ()
-            )
-        except psycopg2.errors.UndefinedTable:
-            raise Exception('Tabela "public.sap_local" não existe!')
-        result = pg.execute(
-            '''
-                SELECT count(*) FROM public.sap_local;
-            ''',
-            ()
-        )
-        if result[0][0] == 0:
-            raise Exception('Não há dados na tabela "public.sap_local"!')
-        # O pacote local de dado de produção que não é a base versionada (de um
-        # SAP Gerente antigo) é recusado no login, com o motivo, sem painel.
-        reason = self.getUnsupportedReason(self.readLocalPackage(pg))
+            activityData = sapcampo.ler(fieldFile)['pacote']
+        except sapcampo.SapCampoError as e:
+            self.showErrorMessageBox(self.qgis.getMainWindow(), 'Aviso', str(e))
+            return False
+        # Pacote de dado de produção que não é a base versionada: recusado com o
+        # motivo, sem painel.
+        reason = self.getUnsupportedReason(activityData)
         if reason:
             self.showErrorMessageBox(self.qgis.getMainWindow(), 'Atividade não atendida', reason)
             return False
+        candidate = SapActivityLocal()
+        candidate.setData(activityData)
+        try:
+            campo.conferirArquivo(fieldFile, self.getFieldVersioning(fieldFile, candidate.getVersioning()))
+        except campo.CampoError as e:
+            self.showErrorMessageBox(self.qgis.getMainWindow(), 'Aviso', str(e))
+            return False
         return True
 
-    def readLocalPackage(self, pg):
-        # O pacote que o SAP Gerente grava em public.sap_local (json_atividade
-        # em texto, ou já lido pelo psycopg2 numa coluna json).
-        result = pg.execute(
-            '''
-                SELECT json_atividade FROM public.sap_local;
-            ''',
-            ()
-        )
-        activityData = result[0][0]
-        if isinstance(activityData, (str, bytes)):
-            activityData = json.loads(activityData)
-        return activityData
+    def getFieldVersioning(self, fieldFile, versioning):
+        # A seção `versionamento` do pacote com o SHA-256 que `campo.conferirArquivo`
+        # confere: o do `<arquivo>.sha256`, ou, sem ele, o da conferência já
+        # registrada ao lado do arquivo (nas aberturas seguintes à primeira).
+        versioning = dict(versioning or {})
+        versioning['sha256'] = sapcampo.lerSha256(fieldFile) or campo.shaConferido(fieldFile, versioning.get('repo_id'))
+        return versioning
 
     def getUnsupportedReason(self, activityData):
         candidate = SapActivityLocal()
@@ -92,9 +82,8 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
         if self.productionTools is None:
             return
         self.removeDock()
-        # No modo local o pacote é o de public.sap_local, já lido no
-        # loadDockWidget (com o banco do login do operador): o painel se refaz
-        # com ele, e é o painel do modo local.
+        # No modo campo o pacote é o da `sap_campo` do arquivo, já lido no
+        # loadDockWidget: o painel se refaz com ele, e é o painel do modo local.
         if self.sapActivity is None:
             return
         self.sapActivity = self.sap.getActivity(self.sapActivity.getData())
@@ -102,21 +91,19 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
         self.productionTools = self.guiFactory.makeLocalProductionToolsDock(self, self.productionTools)
         self.qgis.addDockWidget(self.productionTools, side='left')
 
-    def loadDockWidget(self, dbusername, dbpassword, dbhost, dbport, dbname):
-        pg = Postgresql(dbname, dbusername, dbhost, dbport, dbpassword)
-        activityData = self.readLocalPackage(pg)
+    def loadDockWidget(self, fieldFile):
+        try:
+            activityData = sapcampo.ler(fieldFile)['pacote']
+        except sapcampo.SapCampoError as e:
+            self.showErrorMessageBox(self.qgis.getMainWindow(), 'Aviso', str(e))
+            return None
         reason = self.getUnsupportedReason(activityData)
         if reason:
             self.showErrorMessageBox(self.qgis.getMainWindow(), 'Atividade não atendida', reason)
             return None
-        # O SAP Gerente grava o pacote sem segredo (sem `user`, `password` e a
-        # senha de `local_db`): o banco local vem do login do operador.
-        activityData.setdefault('local_db', {})
-        activityData['local_db']['password'] = dbpassword
-        activityData['local_db']['username'] = dbusername
-        activityData['local_db']['host'] = dbhost
-        activityData['local_db']['port'] = dbport
-        activityData['local_db']['database'] = dbname
+        # O pacote vem sem segredo (o SAP Gerente tira o login e a senha dele), e
+        # o modo campo não tem banco: o que se grava vai para o próprio arquivo.
+        self.fieldFile = fieldFile
         self.sapActivity = self.sap.getActivity(activityData)
         self.loadShortcuts()
         #self.loadChangeStyleTool( self.sapActivity.getStylesName() )
@@ -125,37 +112,10 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
         #self.prodToolsSettings.checkPluginUpdates()
         return self.productionTools
 
-    def showEndActivityDialog(self):
-        if self.qgis.hasModifiedLayers():
-            self.showInfoMessageBox(
-                self.productionTools,
-                'Aviso',
-                'Salve todas suas alterações antes de finalizar!'
-            )
-            return
-
-        stepTypeId = self.sapActivity.getStepTypeId()
-        noteLayers = self.sapActivity.getNoteLayers()
-        try:
-            checkStep = self.qgis.checkModifiedLayersByStepId(
-                stepTypeId,
-                noteLayers
-            )
-        except Exception as e:
-            self.showErrorMessageBox( self.productionTools, 'Erro', str(e) )
-            return
-        if stepTypeId == 3 and not checkStep:
-            self.showInfoMessageBox(
-                self.productionTools,
-                'Aviso',
-                'Existem apontamentos não resolvidos!'
-            )
-            return
-        withoutCorrection = stepTypeId == 2 and checkStep
-        result = self.sap.showEndActivityDialog(withoutCorrection)
-        if not result:
-            return
-        #self.resetProject()
+    # Sem Finalizar no modo campo: o painel local esconde o botão
+    # (constructLocalProductionToolsDock), e quem finaliza a atividade de campo
+    # é o "Devolver campo" do SAP Gerente (`finalizar_modo_local`, ver
+    # modules/versionamento/sapcampo.py).
 
     def setScaleVariables(self):
         # Como no remoto: sem escala (denominador_escala null no SAP 3.0), as
@@ -177,46 +137,21 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
         layerNames = [ l for l in self.getActivityLayerNames() if l in names]
         self._loadAndConfigureLayers(layerNames)
 
-    def getFieldFileSettingsKey(self):
-        return 'productiontools:campo:{0}'.format(self.sapActivity.getVersioning()['repo_id'])
-
     def getFieldFile(self):
-        # O pacote local mora no banco (public.sap_local) e traz só o nome do
-        # GeoPackage de campo: vale a pasta usada da última vez nesta
-        # atividade, depois a pasta do projeto, e por fim a que o operador
-        # escolher (lembrada para as próximas vezes).
-        name = campo.nomeDoArquivo(self.sapActivity.getVersioning())
-        folders = [self.qgis.getSettingsVariable(self.getFieldFileSettingsKey()), core.QgsProject.instance().homePath()]
-        path = campo.localizarArquivo(name, folders)
-        if path is not None:
-            return path
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self.qgis.getMainWindow(),
-            'Selecione o GeoPackage de campo da atividade ({0})'.format(name),
-            next((folder for folder in folders if folder), ''),
-            'GeoPackage de campo ({0})'.format(name)
-        )
-        if not path:
-            return None
-        if os.path.basename(path) != name:
-            raise campo.CampoError(
-                'O arquivo escolhido ({0}) não é o GeoPackage de campo do pacote ({1}).'.format(os.path.basename(path), name)
-            )
-        return path
+        # O arquivo escolhido no "Abrir campo": o pacote veio dele.
+        return getattr(self, 'fieldFile', None)
 
     def _loadFieldLayers(self, layerNames):
         versioning = self.sapActivity.getVersioning()
+        path = self.getFieldFile()
+        if path is None:
+            self.showInfoMessageBox(None, 'Aviso', 'Sem o GeoPackage de campo, as camadas da atividade não foram carregadas.')
+            return None
         try:
-            path = self.getFieldFile()
-            if path is None:
-                self.showInfoMessageBox(None, 'Aviso', 'Sem o GeoPackage de campo, as camadas da atividade não foram carregadas.')
-                return None
-            checked = campo.conferirArquivo(path, versioning)
+            checked = campo.conferirArquivo(path, self.getFieldVersioning(path, versioning))
         except campo.CampoError as e:
             self.showErrorMessageBox(None, 'Aviso', str(e))
             return None
-        self.qgis.setSettingsVariable(self.getFieldFileSettingsKey(), os.path.dirname(path))
-        self.fieldFile = path
         layers = [ l for l in self.sapActivity.getLayers() if l['nome'] in layerNames ]
         loadedLayerIds, missing = campo.abrirCamadas(path, versioning, layers, checked['repositorio'])
         loadedLayers = core.QgsProject.instance().mapLayers()
@@ -263,12 +198,6 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
             )
             #self.changeStyleWidget.loadStyles(self.getActivityStyles(), defaultStyle)
 
-        """ matchAndApplyQmlStylesToLayers = self.processingFactoryDsgTools.createProcessing('MatchAndApplyQmlStylesToLayers', self)
-        matchAndApplyQmlStylesToLayers.run({
-            'layersQml': self.sapActivity.getLayersQml(styleName),
-            'layerIds': loadedLayerIds
-        }) """
-
         # No campo os domínios vêm do modelo gravado no GeoPackage do clone:
         # campo.abrirCamadas já põe o editor ValueMap dos rótulos.
 
@@ -285,15 +214,6 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
         if rules:
             # O algoritmo do DsgTools descarta provedor diferente de postgres.
             aplicarRegrasDeFormatacao(self.qgis.getLayerFromIds(loadedLayerIds), rules[0]['regra'])
-
-        """ assignConditionalStyleToLayers = self.processingFactoryDsgTools.createProcessing('AssignConditionalStyleToLayers', self)
-        assignConditionalStyleToLayers.run({
-            'conditionals': self.sapActivity.getLayerConditionalStyle(),
-            'layerIds': loadedLayerIds
-        }) """
-
-        # setRemoveDuplicateNodePropertyOnLayers = self.processingFactoryDsgTools.createProcessing('SetRemoveDuplicateNodePropertyOnLayers', self)
-        # setRemoveDuplicateNodePropertyOnLayers.run({'layerIds': loadedLayerIds})
 
         frameQuery = self.sapActivity.getFrameQuery()
         if not self.frameLoaded( frameQuery ):
@@ -344,7 +264,9 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
 
         self.prodToolsSettings.initSaveTimer()
 
-        self.validateUserOperations.setWorkspaceWkt( self.sapActivity.getFrameWkt() )
+        # A moldura em EWKT, com o EPSG da unidade de trabalho: o verificador a
+        # leva ao SRC da camada antes de comparar (4.5.0).
+        self.validateUserOperations.setWorkspaceWkt( self.sapActivity.getWorkUnitGeometry() )
         self.validateUserOperations.setTraceableLayerIds( loadedLayerIds )
         self.validateUserOperations.start()
         self.canvasMonitoring.start()
@@ -532,47 +454,46 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
         utils.iface.mapCanvas().freeze(False)
 
     def saveControllerInfo(self, user, userID, startTime, endTime):
-        # O quadro "Controle" grava no banco LOCAL do login (public.sap_local),
-        # não num banco de produção.
-        pg = Postgresql(
-            self.sapActivity.getDatabaseName(),
-            self.sapActivity.getDatabaseUserName() ,
-            self.sapActivity.getDatabaseServer(),
-            self.sapActivity.getDatabasePort(),
-            self.sapActivity.getDatabasePassword()
-        )
-        pg.execute(
-            '''
-                UPDATE public.sap_local
-                SET
-                    nome_usuario = %s,
-                    usuario_uuid = %s,
-                    data_inicio = %s,
-                    data_fim = %s
-                RETURNING *;
-            ''',
-            (
-                user, userID, startTime, endTime
+        # O quadro "Controle" grava na `sap_campo` do GeoPackage de campo (quem
+        # executou e quando, em UTC), que o "Devolver campo" do SAP Gerente lê.
+        # Gravado, é relido: o que não voltou igual é falha, não "salvo".
+        sapcampo.gravarControle(self.getFieldFile(), user, userID, startTime, endTime)
+        saved = sapcampo.ler(self.getFieldFile())
+        expected = {
+            'nome_usuario': str(user or '').strip(),
+            'usuario_uuid': str(userID or '').strip().lower(),
+            'data_inicio': sapcampo.instante(startTime),
+            'data_fim': sapcampo.instante(endTime)
+        }
+        differ = [column for column, value in expected.items() if saved.get(column) != value]
+        if differ:
+            raise sapcampo.SapCampoError(
+                'O controle não ficou gravado no arquivo de campo (relido diferente em: {0}).'.format(', '.join(differ))
             )
-        )
 
     def getControllerInfo(self):
-        pg = Postgresql(
-            self.sapActivity.getDatabaseName(),
-            self.sapActivity.getDatabaseUserName() ,
-            self.sapActivity.getDatabaseServer(),
-            self.sapActivity.getDatabasePort(),
-            self.sapActivity.getDatabasePassword()
+        # (início e fim em segundos desde 1970, nome e UUID do usuário), como o
+        # quadro "Controle" lê.
+        saved = sapcampo.ler(self.getFieldFile())
+        return (
+            sapcampo.segundos(saved.get('data_inicio')),
+            sapcampo.segundos(saved.get('data_fim')),
+            saved.get('nome_usuario'),
+            saved.get('usuario_uuid')
         )
-        result = pg.execute(
-            '''
-                SELECT
-                    EXTRACT (EPOCH FROM data_inicio),
-                    EXTRACT (EPOCH FROM data_fim),
-                    nome_usuario,
-                    usuario_uuid
-                FROM public.sap_local;
-            ''',
-            ()
-        )
-        return result[0]
+
+    def startMicrocontrole(self, loadedLayerIds):
+        # O microcontrole envia cada lote pela API do SAP (`/microcontrole/feicao`
+        # e `/microcontrole/tela`), e o modo campo não tem rede nem login: no
+        # campo ele não é coletado nem enviado (sem fila offline), e o operador
+        # é avisado uma vez, quando a atividade pede monitoramento.
+        self.stopMicrocontrole()
+        if not self.sapActivity or not self.sapActivity.getMonitoringTypes():
+            return
+        text = 'Modo campo: o microcontrole desta atividade não é coletado, porque não há conexão com o SAP.'
+        self.microcontroleWarning = text
+        core.QgsMessageLog.logMessage(text, camadas.LOG_TAG, core.Qgis.MessageLevel.Warning)
+        try:
+            utils.iface.messageBar().pushMessage('SAP Operador', text, level=core.Qgis.MessageLevel.Warning, duration=10)
+        except Exception:
+            pass

@@ -1,7 +1,6 @@
 from SAP_Operador.modules.qgis.interfaces.IQgisApi import IQgisApi
 from SAP_Operador.modules.qgis.factories.inputDataFactory import InputDataFactory
 from SAP_Operador.modules.qgis.inputs.hiddenColumns import HiddenColumnsManager, parseDefinitions
-from SAP_Operador.modules.qgis.factories.processingProviderFactory import ProcessingProviderFactory
 from SAP_Operador.modules.qgis.factories.layerActionsFactory import LayerActionsFactory
 from SAP_Operador.modules.qgis.factories.mapFunctionsFactory import MapFunctionsFactory
 from SAP_Operador.modules.qgis.factories.mapToolsFactory import MapToolsFactory
@@ -24,13 +23,11 @@ class QgisApi(IQgisApi):
 
     def __init__(self,
             inputDataFactory=None,
-            processingProviderFactory=None,
             layerActionsFactory=None,
             mapFunctionsFactory=None,
             mapToolsFactory=None,
         ):
         self.inputDataFactory = InputDataFactory() if inputDataFactory is None else inputDataFactory
-        self.processingProviderFactory = ProcessingProviderFactory() if processingProviderFactory is None else processingProviderFactory
         self.mapFunctionsFactory = MapFunctionsFactory() if mapFunctionsFactory is None else mapFunctionsFactory
         self.mapToolsFactory = MapToolsFactory() if mapToolsFactory is None else mapToolsFactory
         self.layerActionsFactory = LayerActionsFactory() if layerActionsFactory is None else layerActionsFactory
@@ -52,12 +49,7 @@ class QgisApi(IQgisApi):
         if not self.customToolBar.actions():
             iface.mainWindow().removeToolBar(self.customToolBar)
             self.customToolBar.deleteLater()
-        self.unloadProcessingProvider()
         del self.customToolBar
-
-    def unloadProcessingProvider(self):    
-        fpProcProvider = self.processingProviderFactory.createProvider('SAP_Operador')
-        core.QgsApplication.processingRegistry().removeProvider(fpProcProvider)
 
     def addWidgetToolBar(self, widget):
         return self.customToolBar.addWidget(widget)
@@ -90,6 +82,17 @@ class QgisApi(IQgisApi):
             key,
             chiper_text.decode('utf-8')
         )
+
+    def removeProjectVariable(self, key):
+        """Tira a variável do projeto (a senha do SAP que projetos anteriores à 4.5.0
+        guardavam em base64, que não é cifra: D6)."""
+        project = core.QgsProject().instance()
+        variables = dict(project.customVariables())
+        if key not in variables:
+            return False
+        variables.pop(key)
+        project.setCustomVariables(variables)
+        return True
 
     def getProjectVariable(self, key):
         current_project  = core.QgsProject().instance()
@@ -427,12 +430,6 @@ class QgisApi(IQgisApi):
     def getCurrentMapTool(self):
         return iface.mapCanvas().mapTool()
 
-    def loadProcessingProvider(self, iconPath):
-        pass
-        """ fpProcProvider = self.processingProviderFactory.createProvider('SAP_Operador')
-        fpProcProvider.setIconPath(iconPath)
-        core.QgsApplication.processingRegistry().addProvider(fpProcProvider) """
-
     def runMapFunctions(self, functionList):
         for functionData in functionList:
             mapFunction = self.mapFunctionsFactory.getFunction(functionData['name'])
@@ -536,36 +533,6 @@ class QgisApi(IQgisApi):
     # def updateMainWindow(self, customizationData):
     #     pass
 
-    def getDatabaseSettings(self):
-        dbaliases = sorted([ 
-            key.split('/')[2] 
-            for key in QtCore.QSettings().allKeys() 
-            if 'postgresql' in key.lower() 
-                and 
-                'host' in key.lower() 
-                and 
-                len(key.split('/')) > 3
-        ])
-        dbsettings = []
-        for dbalias in dbaliases:
-            if not self.isValidDatabaseSettings(dbalias):
-                continue
-            dbsettings.append({
-                'alias': dbalias,
-                'database':QtCore.QSettings().value('PostgreSQL/connections/'+dbalias+'/database'),
-                'host':QtCore.QSettings().value('PostgreSQL/connections/'+dbalias+'/host'),
-                'port':QtCore.QSettings().value('PostgreSQL/connections/'+dbalias+'/port'),
-                'username':QtCore.QSettings().value('PostgreSQL/connections/'+dbalias+'/username'),
-                'password':QtCore.QSettings().value('PostgreSQL/connections/'+dbalias+'/password'),
-            })
-        return dbsettings
-
-    def isValidDatabaseSettings(self, dbalias):
-        return (
-            QtCore.QSettings().value('PostgreSQL/connections/'+dbalias+'/savePassword') == 'true'
-            and
-            QtCore.QSettings().value('PostgreSQL/connections/'+dbalias+'/saveUsername') == 'true'
-        )
 
     def createProgressMessageBar(self, title):
         progressMessageBar = iface.messageBar().createMessage('SAP Operador', title)

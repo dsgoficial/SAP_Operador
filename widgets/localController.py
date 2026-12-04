@@ -35,10 +35,16 @@ class LocalController(Widget):
             ):
             self.showError('Aviso', 'Preencha todos os dados!')
             return
-        self.getController().saveControllerInfo(
-            self.userLe.text(),
-            self.userIdLe.text(),
-            self.startDateDe.dateTime().toUTC().toString(QtCore.Qt.DateFormat.ISODate),
-            self.endDateDe.dateTime().toUTC().toString(QtCore.Qt.DateFormat.ISODate)#.toSecsSinceEpoch()
-        )
+        # Grava na `sap_campo` do GeoPackage de campo, em UTC; a falha (arquivo
+        # em uso, sem a tabela) aparece em vez do "Salvo".
+        try:
+            self.getController().saveControllerInfo(
+                self.userLe.text(),
+                self.userIdLe.text(),
+                self.startDateDe.dateTime().toUTC().toString(QtCore.Qt.DateFormat.ISODate),
+                self.endDateDe.dateTime().toUTC().toString(QtCore.Qt.DateFormat.ISODate)
+            )
+        except Exception as e:
+            self.showError('Aviso', str(e))
+            return
         self.showInfo('Aviso', 'Salvo com sucesso!')

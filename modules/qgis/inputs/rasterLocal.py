@@ -87,16 +87,32 @@ class RasterLocal(InputRaster):
         pathOrigin = pathOrigin.replace(u"\\", u"/")
         fileName = pathOrigin.split(u"/")[-1] 
         localFilePath = os.path.join(pathDest, fileName)
-        command = u'{0} {1} {2} "{3}" {4} {5} {6}'.format(
+        self.createDestinationPath(pathDest)
+        # A senha não vai mais na linha de comando, que qualquer usuário da
+        # máquina lê (ps, /proc/<pid>/cmdline): usuário, senha e domínio vão
+        # no ambiente só do processo filho (/proc/<pid>/environ é do dono), e
+        # a lista de argumentos dispensa o shell (caminho com espaço ou aspas
+        # não quebra o comando).
+        subprocess.run(
+            self.buildSmbCommand(pathOrigin, localFilePath),
+            env=self.buildSmbEnv(authSMB),
+            check=False
+        )
+        return localFilePath
+
+    def buildSmbCommand(self, pathOrigin, localFilePath):
+        return [
             self.getPythonVersion(),
             self.getScriptPath(),
             "smb:{0}".format(pathOrigin),
-            localFilePath,
-            authSMB.user,
-            authSMB.passwd,
-            authSMB.domain
-        )
-        self.createDestinationPath(pathDest)
-        self.runSystemCommand(command)
-        return localFilePath
+            localFilePath
+        ]
+
+    @staticmethod
+    def buildSmbEnv(authSMB):
+        env = dict(os.environ)
+        env['SAP_SMB_USER'] = authSMB.user or ''
+        env['SAP_SMB_PASSWORD'] = authSMB.passwd or ''
+        env['SAP_SMB_DOMAIN'] = authSMB.domain or ''
+        return env
         

@@ -23,6 +23,9 @@ class RemoteSapCtrl(SapCtrl):
         self.sapApi = SapApiHttpSingleton.getInstance() if sapApi is None else sapApi
         self.guiFactory = GUIFactory() if guiFactory is None else guiFactory
         self.activityDataModel = self.dataModelFactory.createDataModel('SapActivityHttp')
+        # A sessão do último 409 de versionamento (finaliza ou atualizar) nesta
+        # sessão do QGIS: {atividade_id, sessao_id, repo_id}, para "Conflitos pendentes".
+        self.lastConflict = None
 
     def setupActivityDataModel(self, data):
         # O login e a senha do SAP não entram mais no pacote: serviam de
@@ -83,9 +86,15 @@ class RemoteSapCtrl(SapCtrl):
     def setServer(self, server):
         self.sapApi.setServer(server)
 
+    def getLoginCredentials(self):
+        """(usuário, senha) do último login nesta sessão do QGIS, só em memória
+        (`SapHttp._loginCredentials`); (None, None) sem login. A senha não vai
+        para o projeto (D6, 4.5.0): o projeto reaberto pede o login de novo."""
+        credentials = getattr(self.sapApi, '_loginCredentials', None) or {}
+        return credentials.get('user'), credentials.get('password')
+
     def reAuthUser(self):
-        user = self.qgis.getProjectVariable('productiontools:user')
-        password = self.qgis.getProjectVariable('productiontools:password')
+        user, password = self.getLoginCredentials()
         server = self.qgis.getSettingsVariable('productiontools:server')
         if not(user and password and server):
             return
@@ -147,8 +156,6 @@ class RemoteSapCtrl(SapCtrl):
                 response['message']
             )
             return None
-        #response['usuario'] = self.qgis.getProjectVariable('productiontools:user')
-        #response['senha'] = self.qgis.getProjectVariable('productiontools:password')
         return response
 
     def endActivity(self, data):
@@ -164,26 +171,167 @@ class RemoteSapCtrl(SapCtrl):
                         'A atividade continua em execução: há conflitos de integração a resolver antes de finalizar.'
                     )
 
-    def resolveVersioningConflict(self, answer, parent=None):
-        """Abre a tela de conflitos da sessão do 409; True quando o operador pede para finalizar de novo."""
+    def _versioningClient(self):
+        """(cliente do repasse, seção `versionamento` do pacote) da atividade aberta."""
         from SAP_Operador.modules.versionamento import camadas
-        from SAP_Operador.modules.versionamento.painel import (
-            ConflictDialog, ConflictPayload, SessionResolver, connection_for, session_repository
-        )
-        payload = ConflictPayload(answer)
+        from SAP_Operador.modules.versionamento.painel import connection_for
         versioning = self.activityDataModel.getVersioning()
-        if not (payload.valid and versioning):
-            return False
+        if not versioning:
+            return None, None
         camadas.conectar(self.sapApi.getServer(), self.sapApi.getToken, self.sapApi._reAuth)
         serviceBase = camadas.base(versioning, self.sapApi.getServer())
-        client = connection_for(serviceBase).client
+        return connection_for(serviceBase).client, versioning
+
+    def resolveVersioningConflict(self, answer, parent=None, retryLabel='Finalizar de novo'):
+        """Abre a tela de conflitos da sessão do 409; True quando o operador pede para repetir
+        (finalizar ou atualizar de novo). A sessão fica lembrada para "Conflitos pendentes"."""
+        from SAP_Operador.modules.versionamento.painel import (
+            ConflictDialog, ConflictPayload, SessionResolver, session_repository
+        )
+        payload = ConflictPayload(answer)
+        client, versioning = self._versioningClient()
+        if not (payload.valid and versioning):
+            return False
         repo = session_repository(client, versioning['repo_id'], payload)
+        self.lastConflict = {
+            'atividade_id': self.activityDataModel.getId(), 'sessao_id': payload.session, 'repo_id': repo
+        }
         self.conflictDialog = ConflictDialog(
             parent or self.qgis.getMainWindow(),
-            SessionResolver(client, repo, payload.session),
-            payload
+            SessionResolver(client, repo, payload.session, versioning['repo_id'], sap=self.sessionRoutes()),
+            payload,
+            retryLabel
         )
         return self.conflictDialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+
+    def updateVersionedActivity(self, parent=None):
+        """"Atualizar com o bloco": o pull do bloco (ou do lote, na integração) no clone
+        da atividade, pela rota do SAP (`POST /api/versionamento/atividade/:id/atualizar`).
+        O 409 com sessão abre a tela de conflitos; "Atualizar de novo" repete o pedido, e o
+        SAP retoma a sessão resolvida. Devolve {'atualizado', 'mensagem', 'erro'}."""
+        url = '{0}/versionamento/atividade/{1}/atualizar'.format(self.sapApi.getServer(), self.activityDataModel.getId())
+        while True:
+            try:
+                response = self.sapApi.httpPostJson(url=url, postData={})
+            except VersioningConflict as conflict:
+                if self.resolveVersioningConflict(conflict.answer, parent, 'Atualizar de novo'):
+                    continue
+                return {
+                    'atualizado': False, 'erro': True,
+                    'mensagem': 'O clone não foi atualizado: há conflitos com o bloco a decidir. '
+                                'Use "Conflitos pendentes" para voltar a eles.'
+                }
+            except Exception as error:
+                return {'atualizado': False, 'erro': True, 'mensagem': 'O clone não foi atualizado: {0}'.format(error)}
+            try:
+                dados = (response.json() or {}).get('dados') or {}
+            except ValueError:
+                dados = {}
+            return {
+                'atualizado': True, 'erro': False, 'dados': dados,
+                'mensagem': 'Clone atualizado com o bloco; as camadas da atividade foram relidas.'
+            }
+
+    def getStoredConflictSession(self):
+        """A sessão com conflito que o SAP guarda no repositório da atividade
+        (`versionamento.repositorio.sessao_id`), por
+        `GET /api/versionamento/atividade/:id/sessao` (`dados`: {sessao_id, repo_id}
+        ou null). None quando a rota não responde (servidor sem ela)."""
+        url = '{0}/versionamento/atividade/{1}/sessao'.format(self.sapApi.getServer(), self.activityDataModel.getId())
+        try:
+            dados = (self.sapApi.httpGet(url=url).json() or {}).get('dados')
+        except Exception as error:
+            from qgis.core import QgsMessageLog, Qgis
+            QgsMessageLog.logMessage(
+                'Sessão guardada pelo SAP não lida ({0}); a procura segue pelo clone.'.format(error),
+                'SAP Versionamento', Qgis.MessageLevel.Warning
+            )
+            return None
+        return dados if isinstance(dados, dict) and dados.get('sessao_id') else None
+
+    def sessionRoutes(self):
+        """As rotas da sessão de conflito da atividade aberta pelo SAP (revisado, posição na
+        fila, histórico), para o `SessionResolver`; a rota ausente cai no serviço."""
+        sapApi = self.sapApi
+        activityId = self.activityDataModel.getId()
+
+        class SessionRoutes:
+            def review(self, dataset, dsgId, reviewed, note):
+                return sapApi.putSessionItemReview(activityId, dataset, dsgId, reviewed, note)
+
+            def cursor(self, dataset, dsgId):
+                return sapApi.putSessionCursor(activityId, dataset, dsgId)
+
+            def decisions(self):
+                return sapApi.getSessionDecisions(activityId)
+
+            def items(self, params=None):
+                return sapApi.getSessionItems(activityId, params)
+
+        return SessionRoutes()
+
+    def getConflictPreview(self):
+        """Prévia de conflitos do finalizar (ensaio do merge, sem sessão)."""
+        return self.sapApi.getConflictPreview(self.activityDataModel.getId())
+
+    def getDivergence(self):
+        """Quantas feições o bloco mudou na área da atividade desde a última atualização."""
+        return self.sapApi.getDivergence(self.activityDataModel.getId())
+
+    def getBlockId(self):
+        """O bloco da atividade: `versionamento.bloco_id` ou `atividade.bloco_id` do pacote, ou None."""
+        dados = (self.activityDataModel.getData() or {}).get('dados') or {}
+        versioning = self.activityDataModel.getVersioning() or {}
+        for source in (versioning, dados.get('atividade') or {}, dados):
+            if source.get('bloco_id') not in (None, ''):
+                return source.get('bloco_id')
+        return None
+
+    def getBlockPresence(self):
+        """UTs do bloco com edição não integrada (GeoJSON 4326)."""
+        blockId = self.getBlockId()
+        if blockId is None:
+            raise ValueError(
+                'O pacote desta atividade não traz o bloco (bloco_id): a presença no bloco precisa do SAP 3.56.0 ou posterior.'
+            )
+        return self.sapApi.getBlockPresence(blockId)
+
+    def openPendingConflicts(self, parent=None):
+        """"Conflitos pendentes": reabre a sessão com conflito da atividade (a que o SAP
+        guarda, a do último 409 desta sessão do QGIS ou a de pull preparada no clone).
+        Resolvida a sessão do pull, "Atualizar com o bloco" a aplica; a do merge se aplica
+        ao finalizar. Devolve {'atualizado', 'mensagem', 'erro'}."""
+        from SAP_Operador.modules.versionamento.painel import ConflictDialog, SessionResolver, pending_session
+        client, versioning = self._versioningClient()
+        if not versioning:
+            return {'atualizado': False, 'erro': True, 'mensagem': 'A atividade aberta não é de base versionada.'}
+        candidates = []
+        stored = self.getStoredConflictSession()
+        if stored:
+            candidates.append(stored)
+        last = getattr(self, 'lastConflict', None)
+        if last and last.get('atividade_id') == self.activityDataModel.getId():
+            candidates.append(last)
+        found = pending_session(client, versioning['repo_id'], candidates)
+        if not found:
+            return {'atualizado': False, 'erro': False, 'mensagem': 'Nenhuma sessão com conflito pendente nesta atividade.'}
+        payload, repo, mode = found
+        self.lastConflict = {'atividade_id': self.activityDataModel.getId(), 'sessao_id': payload.session, 'repo_id': repo}
+        pull = mode == 'pull'
+        self.conflictDialog = ConflictDialog(
+            parent or self.qgis.getMainWindow(),
+            SessionResolver(client, repo, payload.session, versioning['repo_id'], sap=self.sessionRoutes()),
+            payload,
+            'Atualizar com o bloco' if pull else None
+        )
+        accepted = self.conflictDialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+        if accepted and pull:
+            return self.updateVersionedActivity(parent)
+        return {
+            'atualizado': False, 'erro': False,
+            'mensagem': ('Decisões gravadas. Use "Atualizar com o bloco" para aplicar a atualização.' if pull else
+                         'Decisões gravadas. Finalize a atividade para aplicar a integração.')
+        }
 
     def getErrorsTypes(self):
         response = self.sapApi.getErrorsTypes()
@@ -215,22 +363,20 @@ class RemoteSapCtrl(SapCtrl):
         return self.sapApi.reportError(self.activityDataModel.getId(),  errorId, errorDescription, wkt)
 
     def hasActivityRecord(self):
+        # A senha não está no projeto (D6): o registro é o usuário, o servidor e a atividade.
         return (
             self.qgis.getProjectVariable('productiontools:user')
             and
             self.qgis.getSettingsVariable('productiontools:server')
             and
-            self.qgis.getProjectVariable('productiontools:password')
-            and
             self.qgis.getProjectVariable('productiontools:activityName')
         )
 
     def hasValidAuthentication(self):
-        return self.authUser(
-            self.qgis.getProjectVariable('productiontools:user'),
-            self.qgis.getProjectVariable('productiontools:password'),
-            self.qgis.getSettingsVariable('productiontools:server')
-        )
+        user, password = self.getLoginCredentials()
+        if not (user and password):
+            return False
+        return self.authUser(user, password, self.qgis.getSettingsVariable('productiontools:server'))
 
     def isValidActivity(self):
         response = self.getCurrentActivity()

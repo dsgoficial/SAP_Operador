@@ -149,28 +149,6 @@ class SapActivityHttp:
             return ''
         return '''CASE {0} ELSE "Sem erros!" END'''.format(expression)
 
-    def getConditionalStyles(self, layerName):
-        rules = {}
-        for data in self.getRules():
-            if not( data['camada'] == layerName ):
-                continue
-            if not(data['ordem'] in rules):
-                rules[data['ordem']] = {}
-                rules[data['ordem']]['tipo'] = 'atributo'
-                rules[data['ordem']]['atributos'] = {}
-            if not data['atributo'] in rules[data['ordem']]['atributos']:
-                rules[data['ordem']]['atributos'][data['atributo']] = []
-            rules[data['ordem']]['atributos'][data['atributo']].append({
-                    'descricao' : data['descricao'],
-                    'regra' : data['regra'],
-                    'corRgb' : data['cor_rgb']
-            })
-        return rules
-
-
-    def getConditionalStyleNames(self):
-        return [ data['nome'] for data in self.getRules() ]
-            
     def getLayers(self):
         layers = self.getData()['dados']['atividade']['camadas'][:]
         for layer in layers:
@@ -186,16 +164,6 @@ class SapActivityHttp:
             for layer in layers
             if 'camada_apontamento' in layer and layer['camada_apontamento']
         ]
-
-    def getLayersQml(self, styleName):
-        layersQml = []
-        layers = self.getLayers()[:]
-        for layer in layers:
-            layersQml.append({
-                'camada': layer["nome"],
-                'qml': self.getLayerStyle(layer["nome"], layer["schema"], styleName)
-            })
-        return layersQml
 
     def getLayerStyles(self):
         layersQml = []
@@ -283,30 +251,9 @@ class SapActivityHttp:
             for item in self.getData()['dados']['atividade']['camadas']
         ]
 
-    def getLayerConditionalStyle(self):
-        return [
-            {
-                'camadaNome': item['nome'],
-                'estilos': self.getConditionalStyles(item['nome'])
-            }
-            for item in self.getData()['dados']['atividade']['camadas']
-        ]
-
     def getRules(self):
         return self.getData()['dados']['atividade']['regras']
     
-    def getLayerStyle(self, layerName, layerSchema, styleName):
-        for item in self.getData()['dados']['atividade']['estilos']:
-            if not(
-                item['f_table_schema'] == layerSchema
-                and
-                item['f_table_name'] == layerName
-                and
-                item['stylename'] == styleName
-            ):
-                continue
-            return item['styleqml']
-
     def getStylesName(self):
         return list(set([
             item['stylename']

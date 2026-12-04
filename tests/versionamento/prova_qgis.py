@@ -23,7 +23,8 @@ Cenários:
   `split()`/`fuse()`, sem pedido ao serviço; com motivo, ele chega aparado.
   A justificativa da resolução: "Manter o meu", "Manter o deles" e a
   depreciação sem ela gravam com o nome da decisão ("... (sem justificativa)"),
-  e "Editar resultado" em branco é recusado na tela, sem pedido ao serviço.
+  e o valor digitado em "Editar" com justificativa em branco é recusado na
+  tela, sem pedido ao serviço.
   O pacote é lido com `tipo_dado_producao_id` = 4 e depois sem ele, sem
   `configuracao_producao` e sem `login_info` (o servidor 3.38.0 em diante), e
   a senha do SAP não entra no pacote.
@@ -33,6 +34,42 @@ Cenários:
   camada e sem chamada de processing, ao abrir a atividade, no projeto
   reaberto, pelo outro plugin (`loadDockWidgetExternally`) e no
   carregamento; o pacote sem o tipo e com a base versionada é aceito.
+- `gerente` (4.5.0, "Abrir Atividade do Operador" no SAP Gerente): SEM login
+  neste plugin, `main.startPluginExternally(pacote, sessao)` abre a atividade
+  com o servidor e o token da sessão (o servidor falso vê o Bearer dela em todo
+  pedido ao repasse), as camadas abrem só para ver (sem capacidade de edição,
+  `startEditing` recusado, escrita direta no provedor recusada sem pedido, o
+  painel sem Finalizar, Reportar, Desfazer, Dividir e Fundir, sem
+  microcontrole e sem grade de revisão gravada) e acompanham a geração: o
+  falso muda uma feição e sobe a geração, e a camada mostra o estado novo sem
+  ninguém recarregar. Depois, com o login do plugin e SEM sessão, o caminho
+  antigo: camadas editáveis, sem `somente_leitura` no endereço.
+- `moldura` (4.5.0): a unidade de trabalho vem em EPSG:31982 e a camada
+  versionada em 4674. A feição adquirida dentro da UT fica, a de fora sai com
+  "fora da moldura"; a geometria mudada para dentro fica e a mudada para fora é
+  desfeita. O código anterior comparava a moldura em UTM com a feição em graus
+  e apagava também a de dentro.
+- `conflitos` (4.5.0): a tela de conflitos campo a campo (meu, deles e editar
+  por campo, a geometria à parte, a exclusão, os atalhos, a depreciação, a
+  geometria inválida, o lado do operador no pull e no merge, a prévia no mapa
+  em EPSG:31982 e o tamanho que cabe na tela), "Atualizar com o bloco" (recusa
+  com buffer não salvo, 409 que abre os conflitos, sucesso que relê a camada) e
+  "Conflitos pendentes" (pela rota do SAP e, sem ela, pelo clone).
+- `salvamento` (4.5.0): edição sobre geração vencida (a tela de sobreposição
+  lista o campo que o serviço também mudou), o salvamento sem resposta
+  (registro no perfil que sobrevive ao fechamento, aviso ao reabrir se chegou
+  ou não, repetição com o mesmo request_id noutra instância do provedor), a
+  frase própria do 409 `request_reused`, o desfazer com marcas de revisão
+  pendentes na grade (não bloqueiam e ficam no buffer) e a senha fora do
+  projeto (D6).
+- Ferramenta de conflito (obra F1 a F4, dezembro de 2026) e o recibo do
+  salvamento, em `prova_conflitos.py` (o mesmo comando, com o nome do cenário):
+  `arvore_e_teclado`, `justificativa_ao_descartar`, `mudar_decisao`,
+  `ambas_na_inclusao`, `sentido_inverter`, `editar_no_mapa`,
+  `validacao_bloqueia`, `aplicar_filtrados`, `revisado_persistente`,
+  `divergencia_e_previa`, `presenca`, `somente_leitura` e `recibo`. Cada um
+  diz no cabeçalho como reprova o código anterior.
+Cada verificação nova diz, no texto da função, como reprova o código anterior.
 
 Sem o terceiro argumento, o plugin é o deste repositório. Para reprovar o
 estado anterior, extraia o HEAD (`git archive HEAD`) numa pasta chamada
@@ -69,6 +106,9 @@ def check(name,condition,detail=None):
 def main():
     sys.path.insert(0,str(PLUGIN_PARENT))
     sys.path.insert(0,str(HERE))
+    # O registro do salvamento sem resposta (J3) nunca no perfil do QGIS de quem roda a prova.
+    import tempfile
+    os.environ['SAP_VERSIONAMENTO_PENDENTES']=tempfile.mkdtemp(prefix='sap-pendentes-')
     from qgis.testing import mocked
     import qgis.utils
     iface=mocked.get_iface()
@@ -97,7 +137,7 @@ def main():
     QtWidgets.QMessageBox.question=staticmethod(lambda *a,**k:QtWidgets.QMessageBox.StandardButton.Yes)
 
     import servidor_falso
-    server,estado,url=servidor_falso.iniciar(SCENARIO)
+    server,estado,url=servidor_falso.iniciar('recusa' if SCENARIO=='recusa' else 'versionado')
 
     import processing
     realRun=processing.run
@@ -181,9 +221,35 @@ def main():
     if 'fme' in parameters:
         kwargs['fme']=Recorder('fme')  # plugin anterior à 4.3.0, para reprovar o estado anterior
     ctrl=RemoteProdToolsDockCtrl(**kwargs)
+    if SCENARIO=='gerente':
+        # Sem login neste plugin: o servidor e o token vêm da sessão do outro plugin.
+        gerente(ctrl,estado,url,project,qgisApi,iface)
+        return
+    if SCENARIO=='salvamento':
+        # Projeto anterior à 4.5.0: a senha do SAP em base64 numa variável do projeto (D6).
+        qgisApi.setProjectVariable('productiontools:password','senha-de-teste')
     check('login',ctrl.authUser(servidor_falso.USER,'senha-de-teste',url))
+    import prova_conflitos
+    if SCENARIO in prova_conflitos.SCENARIOS:
+        # Ferramenta de conflito (obra F1 a F4) e o recibo do salvamento: prova_conflitos.py.
+        if SCENARIO=='recibo': estado.com_recibo=True
+        ctrl.sapActivity=sap.getActivity()
+        ctrl.loadActivityLayers()
+        layers={layer.name():layer for layer in project.mapLayers().values() if isinstance(layer,QgsVectorLayer) and layer.name()!='moldura'}
+        prova_conflitos.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,layers=layers,iface=iface,project=project,
+                                                    qgisApi=qgisApi,servidor_falso=servidor_falso))
+        return
+    if SCENARIO in ('conflitos','salvamento'):
+        ctrl.sapActivity=sap.getActivity()
+        ctrl.loadActivityLayers()
+        layers={layer.name():layer for layer in project.mapLayers().values() if isinstance(layer,QgsVectorLayer) and layer.name()!='moldura'}
+        (conflitos if SCENARIO=='conflitos' else salvamento)(ctrl,sap,estado,layers,iface,project,qgisApi)
+        return
     if SCENARIO=='recusa':
         recusa(ctrl,sap,estado,project,qgisApi)
+        return
+    if SCENARIO=='moldura':
+        moldura(ctrl,sap,estado,project,iface)
         return
     ctrl.sapActivity=sap.getActivity()
     check('pacote lido (tipo 4 em dado_producao)',ctrl.sapActivity is not None and
@@ -443,7 +509,9 @@ def versionado(ctrl,sap,estado,layers,iface,project):
     check('camada relida depois do desfazer',sorted(f['nome'] for f in cobter.getFeatures())==['Lago A','Lago B','Lago C'])
     iface.activeLayer.return_value=cobter
     panel=painel.VersioningPanel(None,iface,serviceBase,ctrl.sapActivity.getVersioning())
-    check('botão de atualizar com o bloco escondido (sem rota no SAP)',panel.pull.isHidden())
+    # Sem a função do controlador (o SAP é chamado por ele), o painel não oferece a
+    # atualização; o painel do controlador a oferece (cenário `conflitos`).
+    check('botão de atualizar com o bloco escondido no painel sem a função do SAP',panel.pull.isHidden())
     target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f1)
     cobter.selectByIds([target.id()])
     cut='LINESTRING(-50.995 -30.01,-50.995 -29.98)'
@@ -536,10 +604,12 @@ def versionado(ctrl,sap,estado,layers,iface,project):
 
 
 def justificativa(client,estado,painel,QtWidgets):
-    """Justificativa da resolução (decisão de 2026-10-15): opcional em "Manter o meu",
-    "Manter o deles" e na depreciação, que em branco vão com o nome da decisão (os textos
-    do dsg-edit); obrigatória em "Editar resultado", recusada na tela antes de enviar. O
-    servidor falso recusa a justificativa em branco como o serviço (409)."""
+    """Justificativa da resolução (decisão de 2026-10-15, revista em 2026-12-03): opcional
+    em "Manter o deles" e na depreciação que não descarta a edição do outro, que em branco
+    vão com o nome da decisão (os textos do dsg-edit); obrigatória em "Editar resultado" e
+    sempre que o resultado descarta a edição do outro ("Manter o meu" sobre um campo que o
+    bloco mudou), recusada na tela antes de enviar. O servidor falso recusa a
+    justificativa em branco como o serviço (409)."""
     item=estado.items[0]
     def aberta(row=0):
         item['status']='conflict'; item['result']=None
@@ -560,37 +630,42 @@ def justificativa(client,estado,painel,QtWidgets):
             return QtWidgets.QDialog.DialogCode.Accepted if accepted else QtWidgets.QDialog.DialogCode.Rejected
         return run
 
-    # "Manter o meu" e "Manter o deles" pelos botões, sem justificativa.
-    for button,side,name,nome in (('mine','theirs','Manter o meu','Lago A da atividade'),('theirs','ours','Manter o deles','Lago A do bloco')):
-        dialog=aberta(); decided=len(estado.decisoes); refused=len(estado.resolucoes_recusadas)
-        getattr(dialog,button).click()
-        decision=estado.decisoes[-1] if len(estado.decisoes)>decided else None
-        check('"'+name+'" sem justificativa: grava com "'+name+' (sem justificativa)"',
-              decision is not None and decision['reason']==name+' (sem justificativa)' and decision['result']['properties']['nome']==nome
-              and len(estado.resolucoes_recusadas)==refused and item['status']=='resolved',
-              (decision,estado.resolucoes_recusadas[refused:],dialog.notice.text()))
-    # Só espaços vale como em branco; o digitado vai sem os espaços das pontas.
+    # "Manter o deles" pelo botão, sem justificativa: fica com a edição do outro, nada se descarta.
+    dialog=aberta(); decided=len(estado.decisoes); refused=len(estado.resolucoes_recusadas)
+    dialog.theirs.click()
+    decision=estado.decisoes[-1] if len(estado.decisoes)>decided else None
+    check('"Manter o deles" sem justificativa: grava com "Manter o deles (sem justificativa)"',
+          decision is not None and decision['reason']=='Manter o deles (sem justificativa)' and
+          decision['result']['properties']['nome']=='Lago A do bloco' and len(estado.resolucoes_recusadas)==refused and
+          item['status']=='resolved',(decision,estado.resolucoes_recusadas[refused:],dialog.notice.text()))
+    # "Manter o meu" descarta a edição do outro (decisão do chefe de 2026-12-03): em branco,
+    # ou só de espaços, recusado na tela, sem pedido; com a justificativa, grava.
+    for typed in ('','   '):
+        dialog=aberta(); sent=resolves()
+        dialog.reason.setText(typed); dialog.mine.click()
+        check('"Manter o meu" com justificativa '+('em branco' if not typed else 'só de espaços')+
+              ': recusado na tela (descarta a edição do outro), sem pedido',
+              resolves()==sent and item['status']=='conflict' and
+              dialog.notice.text().startswith(painel.conflict_rules.DISCARD_REASON_REQUIRED),(resolves()-sent,dialog.notice.text()))
     dialog=aberta(); decided=len(estado.decisoes)
-    dialog.guard(lambda:dialog.decide('mine',reason='   ',ask=False))
-    check('"Manter o meu" com justificativa só de espaços: vai como "sem justificativa"',
-          len(estado.decisoes)>decided and estado.decisoes[-1]['reason']=='Manter o meu (sem justificativa)',
-          (estado.decisoes[decided:],dialog.notice.text()))
+    dialog.guard(lambda:dialog.decide('mine',reason='  o meu vale  ',ask=False))
+    check('"Manter o meu" com justificativa: grava a atividade inteira com a digitada, sem os espaços',
+          len(estado.decisoes)>decided and estado.decisoes[-1]['reason']=='o meu vale' and
+          estado.decisoes[-1]['result']['properties']['nome']=='Lago A da atividade',(estado.decisoes[decided:],dialog.notice.text()))
     dialog=aberta(); decided=len(estado.decisoes)
     dialog.guard(lambda:dialog.decide('theirs',reason='  o bloco vale  ',ask=False))
     check('"Manter o deles" com justificativa: vai a digitada',
           len(estado.decisoes)>decided and estado.decisoes[-1]['reason']=='o bloco vale',(estado.decisoes[decided:],dialog.notice.text()))
 
-    # "Editar resultado" em branco: recusado na tela, nada vai ao serviço.
+    # Valor digitado em "Editar" (tabela campo a campo) com justificativa em branco:
+    # recusado na tela, nada vai ao serviço.
     edited=dict(json.loads(json.dumps(item['ours'])),properties=dict(item['ours']['properties'],nome='Lago A corrigido'))
-    dialog=aberta(); sent=resolves(); shown={}
-    try:
-        painel.Form.exec=form(reason='  ',result=edited,shown=shown)
-        dialog.edit.click()
-    finally:
-        painel.Form.exec=realExec
-    check('"Editar resultado" em branco: recusado no formulário, antes de enviar',
-          resolves()==sent and item['status']=='conflict' and shown.get('problema')==painel_text(painel,'EDIT_REASON_REQUIRED'),
-          (resolves()-sent,item['status'],shown,dialog.notice.text(),estado.resolucoes_recusadas[-1:]))
+    dialog=aberta(); sent=resolves()
+    dialog.set_choice('nome','edit'); dialog.set_typed('nome','Lago A corrigido'); dialog.reason.setText('  ')
+    dialog.edit.click()
+    check('"Editar" em branco: recusado na tela, antes de enviar',
+          resolves()==sent and item['status']=='conflict' and dialog.notice.text()==painel_text(painel,'EDIT_REASON_REQUIRED'),
+          (resolves()-sent,item['status'],dialog.notice.text(),estado.resolucoes_recusadas[-1:]))
     dialog=aberta(); sent=resolves()
     dialog.guard(lambda:dialog.decide('edit',reason='',edited=edited,ask=False))
     check('"Editar resultado" em branco sem o formulário: recusado antes de enviar, com a mensagem',
@@ -598,30 +673,28 @@ def justificativa(client,estado,painel,QtWidgets):
           (resolves()-sent,dialog.notice.text()))
     # Com justificativa, a edição grava (controle).
     dialog=aberta(); decided=len(estado.decisoes)
-    try:
-        painel.Form.exec=form(reason='nome conferido no campo',result=edited)
-        dialog.edit.click()
-    finally:
-        painel.Form.exec=realExec
+    dialog.set_choice('nome','edit'); dialog.set_typed('nome','Lago A corrigido'); dialog.reason.setText('nome conferido no campo')
+    dialog.edit.click()
     decision=estado.decisoes[-1] if len(estado.decisoes)>decided else None
-    check('"Editar resultado" com justificativa grava o resultado editado',
+    check('"Editar" com justificativa grava o resultado composto com o valor digitado',
           decision is not None and decision['reason']=='nome conferido no campo' and decision['result']['properties']['nome']=='Lago A corrigido',
           (decision,dialog.notice.text()))
 
     # Depreciação: a justificativa é opcional, e em branco vai "Aceitar a depreciação (sem justificativa)".
     absent={'dataset':'cobter_massa_dagua_a','feature_id':estado.f2,'status':'conflict','only_absent':True,
-            'conflicts':[{'field':'$feature','reason':'deprecated','message':'A feição foi depreciada no bloco.'}],
+            'conflicts':[{'field':'$feature','reason':'deprecate_update','kind':'deprecate_update','message':'A feição foi depreciada no bloco.'}],
             'base':copy_of(estado.features['cobter_massa_dagua_a'][estado.f2]),'ours':None,
             'theirs':copy_of(estado.features['cobter_massa_dagua_a'][estado.f2]),'result':None}
     estado.items.append(absent)
     try:
         item['status']='resolved'
         dialog=painel.ConflictDialog(None,painel.SessionResolver(client,estado.bloco,estado.sessao))
-        dialog.table.selectRow([i['feature_id'] for i in dialog.items].index(estado.f2))
+        # A árvore ordena por classe, tipo e feição: abre pela identidade, não pela posição.
+        dialog.select_item('cobter_massa_dagua_a',estado.f2)
         decided=len(estado.decisoes)
         try:
             painel.Form.exec=form(reason='')
-            dialog.mine.click()
+            dialog.deprecation.click()
         finally:
             painel.Form.exec=realExec
         decision=estado.decisoes[-1] if len(estado.decisoes)>decided else None
@@ -782,6 +855,659 @@ def insumoPostgis(ctrl,project):
     check('insumo PostGIS recusado com o motivo, nada carregado',
           erro is None and len(textos)==1 and 'banco PostGIS' in textos[0] and 'insumo_banco' in textos[0] and set(project.mapLayers())==before,
           (erro,textos))
+
+
+def esperar(ms):
+    """Roda o laço de eventos por `ms` (os timers do plugin disparam nele)."""
+    from qgis.PyQt import QtCore
+    loop=QtCore.QEventLoop()
+    QtCore.QTimer.singleShot(ms,loop.quit)
+    loop.exec()
+
+
+def gerente(ctrl,estado,url,project,qgisApi,iface):
+    """"Abrir Atividade do Operador" (decisão de 2026-12-03): o SAP Gerente chama
+    `startPluginExternally(pacote, sessao)` sem login neste plugin. Antes, o
+    método não aceitava a sessão (TypeError), e o caminho sem ela abria as camadas
+    pelo login deste plugin, que não existe aqui: sem servidor, nenhuma camada."""
+    from types import SimpleNamespace
+    from qgis.core import QgsFeature,QgsGeometry,QgsVectorLayer,Qgis,QgsApplication
+    from qgis.PyQt import QtWidgets
+    import servidor_falso
+    from SAP_Operador.main import Main
+    from SAP_Operador.modules.versionamento import provider as versioning
+
+    # Volta curta do acompanhamento, para a prova não esperar 10 s.
+    versioning.FOLLOW_INTERVAL_MS=300
+
+    class Estilos(QtWidgets.QWidget):
+        # A ferramenta de estilos que o initGui do plugin cria; aqui, sem barra.
+        def clearStyles(self): pass
+        def loadStyles(self,*args): pass
+    ctrl.changeStyleWidget=Estilos()
+    plugin=SimpleNamespace(remoteProdToolsDockCtrl=ctrl,qgisCtrl=qgisApi)
+    lidos=[]
+    def token():
+        lidos.append(1)
+        return estado.token
+    sessao={'servidor':url,'token':token,'reautenticar':lambda:False,'somente_leitura':True}
+    check('sem login neste plugin (o SAP Gerente não loga no Operador)',not ctrl.sap.sapApi.getToken() and not ctrl.sap.sapApi.getServer())
+
+    def servico(): return [p for p in estado.pedidos if p['path'].startswith(servidor_falso.SERVICE)]
+    def escritas(): return [p for p in servico() if p['method'] in ('POST','PUT','DELETE')]
+
+    # 1. Com a sessão, só para ver -------------------------------------------------
+    try:
+        dock=Main.startPluginExternally(plugin,{'dados':estado.pacote()},sessao); erro=None
+    except Exception as error:
+        dock=None; erro=type(error).__name__+': '+str(error)
+    check('startPluginExternally aceita a sessão e monta o painel',dock is not None and erro is None,erro)
+    check('sessão só para ver guardada no controlador',ctrl.isReadOnly() and ctrl.externalSession['servidor']==url)
+    info=dock.getActivityWidget('Atividade:')
+    check('painel sem Finalizar e sem Reportar problema',info is not None and info.endActivityButton.isHidden() and info.reportErrorButton.isHidden())
+    ctrl.loadActivityLayers()
+    layers={l.name():l for l in project.mapLayers().values() if isinstance(l,QgsVectorLayer) and l.providerType()=='dsgversioning'}
+    cobter=layers.get('cobter_massa_dagua_a')
+    check('camadas abertas pela sessão, sem login neste plugin',cobter is not None and cobter.isValid() and cobter.featureCount()==3,
+          {n:(l.isValid(),getattr(l.dataProvider(),'open_error',None)) for n,l in layers.items()})
+    pedidos=servico()
+    check('o repasse recebeu o Bearer da sessão em todo pedido',pedidos and lidos and
+          all(p['authorization']=='Bearer '+estado.token for p in pedidos),(len(pedidos),len(lidos),{p['authorization'] for p in pedidos}))
+    log['gerente']={'pedidos_ao_repasse':len(pedidos),'leituras_do_token':len(lidos)}
+
+    # Só para ver: endereço, capacidades, camada e provedor ------------------------
+    source=cobter.dataProvider()
+    caps=source.capabilities(); c=Qgis.VectorProviderCapability
+    check('endereço com somente_leitura e provedor só para ver','somente_leitura' in cobter.source() and source.read_only,cobter.source())
+    check('provedor sem capacidade de edição',not any(caps&flag for flag in (c.AddFeatures,c.DeleteFeatures,c.ChangeAttributeValues,c.ChangeGeometries,c.ChangeFeatures)))
+    check('camada só de leitura: startEditing recusado',cobter.readOnly() and not cobter.supportsEditing() and not cobter.startEditing() and not cobter.isEditable())
+    names=sorted(f['nome'] for f in cobter.getFeatures())
+    check('leitura do clone do operador',names==['Lago A','Lago B','Lago C'],names)
+    target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f2)
+    nome=cobter.fields().indexFromName('nome')
+    antes=len(escritas())
+    okAttr=source.changeAttributeValues({target.id():{nome:'gravado pelo gerente'}})
+    novo=QgsFeature(cobter.fields()); novo.setAttribute(cobter.fields().indexFromName('dsg_id'),source.defaultValue(cobter.fields().indexFromName('dsg_id')))
+    novo.setGeometry(QgsGeometry.fromWkt('POLYGON((-50.94 -30,-50.93 -30,-50.93 -29.99,-50.94 -29.99,-50.94 -30))'))
+    okAdd,_=source.addFeatures([novo])
+    okDel=source.deleteFeatures([target.id()])
+    try:
+        source.undo_last_save(); desfazer=None
+    except ValueError as error:
+        desfazer=str(error)
+    check('escrita direta no provedor recusada com o motivo, sem pedido ao repasse',
+          not okAttr and not okAdd and not okDel and len(escritas())==antes and
+          estado.features['cobter_massa_dagua_a'][estado.f2]['properties']['nome']=='Lago B' and
+          desfazer and 'só para ver' in desfazer and any('só para ver' in e for e in source.errors()),
+          (okAttr,okAdd,okDel,len(escritas())-antes,desfazer,list(source.errors())[-1:]))
+    check('sem microcontrole e sem grade de revisão gravada',not ctrl.layersMonitoring and ctrl.screenMonitoring is None and
+          not estado.features['aux_grid_revisao_a'] and not escritas(),(len(ctrl.layersMonitoring),len(escritas())))
+    n=len(log['mensagens'])
+    ctrl.showEndActivityDialog(); ctrl.showReportErrorDialog()
+    avisos=[m['texto'] for m in log['mensagens'][n:]]
+    check('Finalizar e Reportar recusados com o motivo, sem chamada ao SAP',
+          len(avisos)==2 and all('só para ver' in t for t in avisos) and not estado.finalizacoes,avisos)
+    ctrl.qgis.getMainWindow=lambda:None
+    panel=ctrl.showVersioningPanel()
+    history=panel.findChild(QtWidgets.QPushButton,'versioningHistory')
+    check('painel do versionamento só com o histórico',panel.somenteLeitura and panel.undoButton.isHidden() and panel.splitButton.isHidden() and
+          panel.fuseButton.isHidden() and panel.pull.isHidden() and not history.isHidden())
+    panel.guard(panel.undo)
+    check('desfazer pelo painel recusado, sem pedido','só para ver' in panel.notice.text() and not escritas(),panel.notice.text())
+    panel.close()
+
+    # Acompanha a geração -----------------------------------------------------------
+    loads=source.loads
+    with estado.lock:
+        estado.features['cobter_massa_dagua_a'][estado.f1]['properties']['nome']='Lago A do operador'
+        estado.generation+=1
+    esperar(1500)
+    names=sorted(f['nome'] for f in cobter.getFeatures())
+    status=[p for p in servico() if p['path'].endswith('/status')]
+    check('a camada acompanha a geração: o salvamento do operador aparece sem recarregar à mão',
+          'Lago A do operador' in names and source.loads>loads and status and
+          all(p['authorization']=='Bearer '+estado.token for p in status),(names,loads,source.loads,len(status)))
+    loads=source.loads; consultas=len(status)
+    esperar(1000)
+    status=[p for p in servico() if p['path'].endswith('/status')]
+    check('sem geração nova, nada se relê (só a consulta do status)',source.loads==loads and len(status)>consultas,(loads,source.loads))
+    log['gerente'].update(acompanhamento=versioning.follower().ticks,releituras=versioning.follower().reloads)
+
+    # 2. Sem a sessão: o caminho antigo, com o login deste plugin -------------------
+    project.removeAllMapLayers()
+    check('login do plugin (caminho antigo)',ctrl.authUser(servidor_falso.USER,'senha-de-teste',url))
+    dock=Main.startPluginExternally(plugin,{'dados':estado.pacote()})
+    check('sem sessão: painel montado, sem sessão externa e editável',dock is not None and ctrl.externalSession is None and not ctrl.isReadOnly())
+    ctrl.loadActivityLayers()
+    again=next((l for l in project.mapLayers().values() if isinstance(l,QgsVectorLayer) and l.name()=='cobter_massa_dagua_a'),None)
+    check('sem sessão: camada editável como antes',again is not None and again.isValid() and 'somente_leitura' not in again.source() and
+          not again.dataProvider().read_only and again.supportsEditing() and again.startEditing(),
+          again.source() if again is not None else None)
+    again.rollBack()
+
+
+def moldura(ctrl,sap,estado,project,iface):
+    """Verificador da moldura com a UT em EPSG:31982 e a camada em 4674 (achado do
+    piloto de 2026-12-03). O código anterior cortava o `SRID=` da UT e comparava as
+    coordenadas UTM com a feição em graus: nada intersectava, e a feição adquirida
+    DENTRO da UT era apagada com "fora da moldura"."""
+    from qgis.core import (QgsApplication,QgsCoordinateReferenceSystem,QgsCoordinateTransform,QgsFeature,QgsGeometry,
+                           QgsVectorLayer)
+    capturado=[]
+    QgsApplication.messageLog().messageReceived.connect(lambda message,tag,level:capturado.append((tag,message)))
+    ut=QgsGeometry.fromWkt('POLYGON((-51.02 -30.02,-50.9 -30.02,-50.9 -29.95,-51.02 -29.95,-51.02 -30.02))')
+    ut.transform(QgsCoordinateTransform(QgsCoordinateReferenceSystem('EPSG:4674'),QgsCoordinateReferenceSystem('EPSG:31982'),project))
+    ewkt='SRID=31982;'+ut.asWkt()
+    def emUtm(dados):
+        dados['atividade']['geom']=ewkt
+        return dados
+    estado.ajuste=emUtm
+    ctrl.sapActivity=sap.getActivity()
+    check('UT do pacote em EPSG:31982',ctrl.sapActivity.getEPSG()=='31982',ctrl.sapActivity.getWorkUnitGeometry()[:40])
+    ctrl.loadActivityLayers()
+    cobter=next((l for l in project.mapLayers().values() if isinstance(l,QgsVectorLayer) and l.name()=='cobter_massa_dagua_a'),None)
+    check('camada versionada em EPSG:4674',cobter is not None and cobter.crs().authid()=='EPSG:4674')
+    iface.activeLayer.return_value=cobter
+    dentro='POLYGON((-50.96 -29.99,-50.955 -29.99,-50.955 -29.985,-50.96 -29.985,-50.96 -29.99))'
+    fora='POLYGON((-50.5 -29.5,-50.49 -29.5,-50.49 -29.49,-50.5 -29.49,-50.5 -29.5))'
+
+    def adquirir(wkt):
+        feature=QgsFeature(cobter.fields())
+        index=cobter.fields().indexFromName('dsg_id')
+        feature.setAttribute(index,cobter.dataProvider().defaultValue(index))
+        feature.setGeometry(QgsGeometry.fromWkt(wkt))
+        cobter.addFeature(feature)
+        return len(cobter.editBuffer().addedFeatures())
+
+    def criticas(n): return [m['texto'] for m in log['mensagens'][n:] if m['tipo']=='critical']
+
+    n=len(log['mensagens'])
+    check('editar',cobter.startEditing())
+    ficou=adquirir(dentro)
+    check('feição adquirida DENTRO da UT (UT em 31982, camada em 4674) fica',ficou==1 and not criticas(n),(ficou,criticas(n)))
+    cobter.rollBack()
+    n=len(log['mensagens'])
+    cobter.startEditing()
+    ficou=adquirir(fora)
+    check('feição adquirida FORA da UT sai com "fora da moldura"',ficou==0 and any('fora da moldura' in t for t in criticas(n)),(ficou,criticas(n)))
+    cobter.rollBack()
+
+    alvo=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f1)
+    n=len(log['mensagens'])
+    cobter.startEditing()
+    cobter.changeGeometry(alvo.id(),QgsGeometry.fromWkt('POLYGON((-50.97 -29.98,-50.965 -29.98,-50.965 -29.975,-50.97 -29.975,-50.97 -29.98))'))
+    mudou=alvo.id() in cobter.editBuffer().changedGeometries()
+    check('geometria mudada para DENTRO da UT fica',mudou and not criticas(n),(mudou,criticas(n)))
+    cobter.rollBack()
+    n=len(log['mensagens'])
+    cobter.startEditing()
+    cobter.changeGeometry(alvo.id(),QgsGeometry.fromWkt(fora))
+    mudou=alvo.id() in cobter.editBuffer().changedGeometries()
+    check('geometria mudada para FORA da UT é desfeita com o aviso',not mudou and any('fora da moldura' in t for t in criticas(n)),(mudou,criticas(n)))
+    cobter.rollBack()
+
+    # Moldura sem EPSG (o verificador não sabe comparar): nada se apaga, e o motivo vai ao log.
+    ctrl.validateUserOperations.setWorkspaceWkt(ctrl.sapActivity.getFrameWkt())
+    ctrl.validateUserOperations.start()
+    n=len(log['mensagens'])
+    cobter.startEditing()
+    ficou=adquirir(fora)
+    check('moldura sem EPSG: a feição do operador não é apagada, e o log diz por quê',
+          ficou==1 and not criticas(n) and any('Verificação da moldura desligada' in m for _,m in capturado),
+          (ficou,criticas(n),capturado[-3:]))
+    cobter.rollBack()
+
+
+def copia(value):
+    return json.loads(json.dumps(value))
+
+
+def item_campo_a_campo(estado,servidor_falso):
+    """Item de merge com três diferenças: `nome` mudado dos dois lados (conflito),
+    `tipo_massa_dagua` mudado só no bloco e a geometria mudada só na atividade.
+    No merge o bloco é `ours` (deles) e a atividade `theirs` (meu)."""
+    base={'id':estado.f1,'properties':{'nome':'Lago A','tipo_massa_dagua':1,'subfase_id':7},'geometry':servidor_falso.square(-51.0,-30.0)}
+    bloco=dict(copia(base),properties={'nome':'Lago A do bloco','tipo_massa_dagua':2,'subfase_id':7})
+    atividade=dict(copia(base),properties={'nome':'Lago A da atividade','tipo_massa_dagua':1,'subfase_id':7},
+                   geometry=servidor_falso.square(-51.002,-30.0))
+    return {'dataset':'cobter_massa_dagua_a','feature_id':estado.f1,'status':'conflict',
+            'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],'base':base,'ours':bloco,'theirs':atividade,'result':None}
+
+
+def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
+    """Tela de conflitos campo a campo, "Atualizar com o bloco" e "Conflitos pendentes".
+
+    Como reprova o código anterior: a tela antiga não tem a tabela de campos
+    (`fields`, `set_choice`, `decide_composed`) nem a prévia no mapa (`preview`),
+    e abre com 900x600, maior que a tela de 800x600 do QGIS sem interface; o
+    painel antigo esconde "Atualizar com o bloco" (PULL_ROUTE_AVAILABLE falso) e
+    responde "O SAP ainda não oferece a atualização", sem pedido ao SAP; o painel
+    aberto pelo controlador não tinha "Conflitos pendentes" (sem `conflicts`)."""
+    from qgis.core import QgsCoordinateReferenceSystem
+    from qgis.PyQt import QtWidgets
+    import servidor_falso
+    from SAP_Operador.modules.versionamento import painel, provider as versioning
+
+    serviceBase=ctrl.getVersioningServiceBase()
+    client=painel.connection_for(serviceBase).client
+    cobter=layers['cobter_massa_dagua_a']
+    utm=QgsCoordinateReferenceSystem('EPSG:31982')
+    try: iface.mapCanvas().setDestinationCrs(utm)
+    except Exception: pass
+    project.setCrs(utm)
+
+    def resolves(): return [p for p in estado.pedidos if p['method']=='POST' and p['path'].endswith('/resolve')]
+    def aberta(item,repo=None):
+        item['status']='conflict'; item['result']=None
+        estado.items=[item]
+        dialog=painel.ConflictDialog(None,painel.SessionResolver(client,repo or estado.sessao_repo,estado.sessao,estado.atividade))
+        dialog.table.selectRow(0)
+        return dialog
+
+    # 1. A tabela campo a campo, as escolhas iniciais e o tamanho ----------------------
+    estado.sessao_repo=estado.bloco
+    item=item_campo_a_campo(estado,servidor_falso)
+    dialog=aberta(item)
+    check('tela de conflitos: uma linha por campo e a da geometria',
+          getattr(dialog,'rows',None)==['nome','tipo_massa_dagua','subfase_id','$geometry'],getattr(dialog,'rows',None))
+    check('escolhas iniciais: conflito fica no meu, o campo que só o bloco mudou vem do bloco, a geometria que só eu mudei é a minha',
+          dialog.choices()=={'nome':'mine','tipo_massa_dagua':'theirs','subfase_id':'mine','$geometry':'mine'},dialog.choices())
+    check('campo em conflito marcado na tabela',dialog.fields.item(0,0).text()=='nome (conflito)' and
+          dialog.fields.item(0,2).text()=='Lago A da atividade' and dialog.fields.item(0,3).text()=='Lago A do bloco' and
+          dialog.fields.item(0,1).text()=='Lago A',[dialog.fields.item(0,c).text() for c in range(4)])
+    screen=QtWidgets.QApplication.primaryScreen().availableGeometry()
+    check('a tela cabe na tela disponível (1366x768 e menores)',dialog.width()<=screen.width() and dialog.height()<=screen.height(),
+          (dialog.width(),dialog.height(),screen.width(),screen.height()))
+
+    # 2. A prévia no mapa: três bandas no SRC do mapa (EPSG:31982), transformadas de 4674.
+    drawn=sorted(dialog.preview.geometries)
+    box=dialog.preview.geometries.get('result').boundingBox() if 'result' in dialog.preview.geometries else None
+    check('prévia no mapa: meu, deles e resultado, no SRC do mapa',
+          drawn==['mine','result','theirs'] and dialog.preview.crs.authid()=='EPSG:31982' and box is not None and
+          100000<box.xMinimum()<900000 and 6000000<box.yMinimum()<7500000 and
+          all(band.numberOfVertices()>0 for band in dialog.preview.bands.values()),
+          (drawn,dialog.preview.crs.authid(),box.toString() if box else None))
+    mine_box=dialog.preview.geometries['mine'].boundingBox(); theirs_box=dialog.preview.geometries['theirs'].boundingBox()
+    check('prévia: o resultado segue a escolha da geometria (meu)',box==mine_box and box!=theirs_box,(box.toString(),mine_box.toString()))
+    dialog.set_choice('$geometry','theirs')
+    check('prévia: trocar a geometria para "deles" redesenha o resultado',
+          dialog.preview.geometries['result'].boundingBox()==dialog.preview.geometries['theirs'].boundingBox())
+    dialog.set_choice('$geometry','mine')
+
+    # 3. Editar um campo exige justificativa: recusa na tela, nada ao serviço.
+    sent=len(resolves())
+    dialog.set_choice('nome','edit'); dialog.set_typed('nome','Lago A conferido')
+    dialog.reason.setText('   '); dialog.edit.click()
+    check('campo editado sem justificativa: recusado na tela, sem pedido',
+          len(resolves())==sent and dialog.notice.text()==painel.EDIT_REASON_REQUIRED and item['status']=='conflict',
+          (len(resolves())-sent,dialog.notice.text()))
+
+    # 4. Composição com campo editado, campo do bloco e geometria minha: o corpo do resolve.
+    dialog.reason.setText('nome conferido em campo'); dialog.edit.click()
+    decision=estado.decisoes[-1] if len(resolves())>sent else None
+    check('composição campo a campo: nome digitado, tipo do bloco, geometria da atividade',
+          decision is not None and decision['result']['properties']=={'nome':'Lago A conferido','tipo_massa_dagua':2,'subfase_id':7} and
+          decision['result']['geometry']==item['theirs']['geometry'] and decision['result']['id']==estado.f1 and
+          decision['delete'] is False and decision['reason']=='nome conferido em campo',(decision,dialog.notice.text()))
+
+    # 5. Mistura sem digitação que guarda tudo o que o bloco mudou: justificativa
+    # opcional, vai o resumo da composição. (Desde 2026-12-03, a mistura que descarta
+    # a mudança do bloco num campo exige justificativa: ver justificativa_ao_descartar.)
+    dialog=aberta(item)
+    dialog.set_choice('nome','theirs'); dialog.edit.click()
+    decision=estado.decisoes[-1]
+    check('mistura dos lados sem digitar: grava, com "Composição por campo (sem justificativa)" e o resumo',
+          decision['result']['properties']=={'nome':'Lago A do bloco','tipo_massa_dagua':2,'subfase_id':7} and
+          decision['result']['geometry']==item['theirs']['geometry'] and
+          decision['reason'].startswith(painel.COMPOSED_UNJUSTIFIED+': ') and 'outra: nome' in decision['reason'],decision)
+
+    # 6. Geometria do bloco com os campos meus: a geometria é escolha à parte.
+    dialog=aberta(item)
+    dialog.set_choice('tipo_massa_dagua','mine'); dialog.set_choice('$geometry','theirs')
+    dialog.reason.setText('tipo conferido na imagem'); dialog.edit.click()
+    decision=estado.decisoes[-1]
+    check('geometria escolhida à parte: a do bloco, com os atributos da atividade',
+          decision['result']['geometry']==item['ours']['geometry'] and decision['result']['properties']['nome']=='Lago A da atividade',decision)
+
+    # 7. Os atalhos e a exclusão.
+    dialog=aberta(item); dialog.reason.setText('o meu vale'); dialog.mine.click()
+    check('"Manter a minha" grava a atividade inteira (no merge, a origem)',
+          estado.decisoes[-1]['result']==item['theirs'] and estado.decisoes[-1]['reason']=='o meu vale',estado.decisoes[-1])
+    dialog=aberta(item); dialog.theirs.click()
+    check('"Manter tudo o deles" grava o bloco inteiro',estado.decisoes[-1]['result']==item['ours'],estado.decisoes[-1])
+    dialog=aberta(item); sent=len(resolves())
+    dialog.delete.setChecked(True); dialog.edit.click()
+    check('excluir no resultado sem justificativa: recusado (nenhum lado excluiu)',len(resolves())==sent and
+          dialog.notice.text()==painel.EDIT_REASON_REQUIRED,dialog.notice.text())
+    dialog.reason.setText('feição duplicada'); dialog.edit.click()
+    decision=estado.decisoes[-1]
+    check('excluir no resultado com justificativa: delete verdadeiro e resultado nulo',
+          decision['delete'] is True and decision['result'] is None and decision['reason']=='feição duplicada',decision)
+
+    # 8. Geometria inválida e sentido de linha: o motivo na tela, a geometria marcada.
+    invalid=dict(item_campo_a_campo(estado,servidor_falso),conflicts=[
+        {'field':'$geometry','reason':'invalid_result_geometry:result:self_intersection:Self-intersection at or near point','kind':'invalid_result_geometry'},
+        {'field':'$geometry','reason':'direction_reversed:theirs','kind':'direction_reversed'}])
+    dialog=aberta(invalid)
+    check('geometria inválida e sentido de linha: motivos na tela e a geometria marcada',
+          'geometria inválida' in dialog.reasons.text() and 'sentido da linha' in dialog.reasons.text() and
+          dialog.fields.item(3,0).text()=='Geometria (conflito)',(dialog.reasons.text(),dialog.fields.item(3,0).text()))
+
+    # 9. Depreciação: só "Aceitar a depreciação", a tabela travada.
+    absent={'dataset':'cobter_massa_dagua_a','feature_id':estado.f2,'status':'conflict','only_absent':True,
+            'conflicts':[{'field':'$feature','reason':'deprecate_update','kind':'deprecate_update','message':'A feição foi depreciada no bloco.'}],
+            'base':copia(estado.features['cobter_massa_dagua_a'][estado.f2]),'ours':None,
+            'theirs':copia(estado.features['cobter_massa_dagua_a'][estado.f2]),'result':None}
+    dialog=aberta(absent)
+    check('depreciação: só "Aceitar a depreciação", sem os atalhos e com a tabela travada',
+          not dialog.deprecation.isHidden() and dialog.mine.isHidden() and dialog.theirs.isHidden() and dialog.edit.isHidden() and
+          not any(combo.isEnabled() for combo in dialog.combos.values()))
+    realExec=painel.Form.exec
+    try:
+        painel.Form.exec=preencher(QtWidgets,{'reason':''},{})
+        dialog.deprecation.click()
+    finally:
+        painel.Form.exec=realExec
+    check('depreciação aceita: feição ausente com "Aceitar a depreciação (sem justificativa)"',
+          estado.decisoes[-1]['delete'] is True and estado.decisoes[-1]['result'] is None and
+          estado.decisoes[-1]['reason']=='Aceitar a depreciação (sem justificativa)',estado.decisoes[-1])
+
+    # 10. No pull o lado do operador é o destino (`ours`, o clone): "Meu" é a atividade.
+    estado.sessao_repo=estado.atividade
+    dialog=aberta(item_campo_a_campo(estado,servidor_falso))
+    check('pull: a coluna "Meu" mostra o que a atividade gravou',dialog.fields.item(0,2).text()=='Lago A da atividade',
+          dialog.fields.item(0,2).text())
+    dialog.set_choice('tipo_massa_dagua','mine'); dialog.reason.setText('a atividade vale'); dialog.edit.click()
+    check('pull: tudo "Minha" grava a atividade inteira',
+          estado.decisoes[-1]['result']['properties']['nome']=='Lago A da atividade' and
+          estado.decisoes[-1]['result']['properties']['tipo_massa_dagua']==1 and
+          estado.decisoes[-1]['reason']=='a atividade vale',estado.decisoes[-1])
+
+    # Atualizar com o bloco ---------------------------------------------------------------
+    ctrl.qgis.getMainWindow=lambda:None
+    panel=ctrl.showVersioningPanel()
+    check('painel do controlador com "Atualizar com o bloco" e "Conflitos pendentes"',
+          not panel.pull.isHidden() and not panel.conflictsButton.isHidden(),(panel.pull.isHidden(),panel.conflictsButton.isHidden()))
+    estado.items=[]
+    target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f3)
+    cobter.startEditing(); cobter.changeAttributeValue(target.id(),cobter.fields().indexFromName('nome'),'não salvo')
+    asked=len(estado.atualizacoes)
+    panel.pull.click()
+    check('atualizar com buffer não salvo: recusado com a camada, sem pedido ao SAP',
+          len(estado.atualizacoes)==asked and panel.notice.text().startswith(painel.PULL_UNSAVED) and 'cobter_massa_dagua_a' in panel.notice.text(),
+          panel.notice.text())
+    cobter.rollBack()
+
+    changed=copia(estado.features['cobter_massa_dagua_a'][estado.f3]); changed['properties']['nome']='Lago C do bloco'
+    estado.pull_mudancas={'cobter_massa_dagua_a':{estado.f3:changed}}
+    panel.pull.click()
+    names=sorted(f['nome'] for f in cobter.getFeatures())
+    check('atualizar sem conflito: rota do SAP chamada e a camada relida',
+          len(estado.atualizacoes)==asked+1 and estado.atualizacoes[-1]=='/api/versionamento/atividade/101/atualizar' and
+          'Lago C do bloco' in names and 'atualizado' in panel.notice.text(),(estado.atualizacoes[asked:],names,panel.notice.text()))
+
+    # 409 do pull: abre a tela de conflitos (sessão no clone); resolvida, atualiza de novo.
+    estado.items=[item_campo_a_campo(estado,servidor_falso)]; estado.sessao_repo=estado.atividade
+    seen={}
+    def resolver(dialog):
+        seen['repo']=dialog.resolver.repo; seen['rotulo']=dialog.retry.text()
+        dialog.table.selectRow(0); dialog.decide('mine',reason='o meu vale',ask=False)
+        return QtWidgets.QDialog.DialogCode.Accepted
+    realDialogExec=painel.ConflictDialog.exec
+    try:
+        painel.ConflictDialog.exec=resolver
+        asked=len(estado.atualizacoes)
+        panel.pull.click()
+    finally:
+        painel.ConflictDialog.exec=realDialogExec
+    check('atualizar com 409: a tela de conflitos abre na sessão do clone e o pedido se repete',
+          seen.get('repo')==estado.atividade and seen.get('rotulo')=='Atualizar de novo' and len(estado.atualizacoes)==asked+2 and
+          estado.items[0]['status']=='resolved' and 'atualizado' in panel.notice.text(),(seen,estado.atualizacoes[asked:],panel.notice.text()))
+
+    # Conflitos pendentes ---------------------------------------------------------------
+    estado.items=[item_campo_a_campo(estado,servidor_falso)]
+    try:
+        painel.ConflictDialog.exec=lambda dialog:QtWidgets.QDialog.DialogCode.Rejected
+        panel.pull.click()
+    finally:
+        painel.ConflictDialog.exec=realDialogExec
+    check('atualizar com 409 e a tela fechada: o aviso aponta "Conflitos pendentes"','Conflitos pendentes' in panel.notice.text(),panel.notice.text())
+    for rota in (True,False):
+        estado.rota_sessao=rota; sap.lastConflict=None; seen.clear(); before=len(estado.pedidos)
+        try:
+            painel.ConflictDialog.exec=lambda dialog:(seen.update(repo=dialog.resolver.repo,sessao=dialog.resolver.session),
+                                                       QtWidgets.QDialog.DialogCode.Rejected)[1]
+            panel.conflictsButton.click()
+        finally:
+            painel.ConflictDialog.exec=realDialogExec
+        paths=[p['path'] for p in estado.pedidos[before:]]
+        via=('/api/versionamento/atividade/101/sessao' in paths) if rota else any(p.endswith('/repos/'+estado.atividade+'/sessions') for p in paths)
+        check('"Conflitos pendentes" reabre a sessão '+('guardada pelo SAP' if rota else 'de pull do clone (servidor sem a rota)'),
+              seen=={'repo':estado.atividade,'sessao':estado.sessao} and via,(seen,paths[:8]))
+    estado.items=[]; estado.sessao_guardada=None
+    panel.conflictsButton.click()
+    check('"Conflitos pendentes" sem sessão: diz que não há',panel.notice.text()=='Nenhuma sessão com conflito pendente nesta atividade.',
+          panel.notice.text())
+
+
+def salvamento(ctrl,sap,estado,layers,iface,project,qgisApi):
+    """Edição sobre geração vencida, salvamento sem resposta (J3), `request_reused`,
+    marcas de revisão pendentes no desfazer e a senha fora do projeto (D6).
+
+    Como reprova o código anterior: depois de "Recarregar camada" o salvamento
+    sobrescrevia em silêncio o campo que o serviço também mudou (sem tela de
+    sobreposição); a chave do salvamento só vivia na memória (nenhum registro
+    no perfil, nenhum aviso ao reabrir, e a repetição noutra instância saía com
+    request_id novo); o `request_reused` caía na frase genérica de recusa; o
+    desfazer recusava com as marcas de revisão no buffer da grade; e a senha
+    ficava em base64 na variável `productiontools:password` do projeto, e o
+    projeto reaberto entrava sozinho com ela."""
+    import tempfile
+    from pathlib import Path
+    from qgis.core import QgsExpressionContextUtils,QgsFeature,QgsGeometry,QgsVectorLayer
+    from qgis.PyQt import QtWidgets
+    import servidor_falso
+    from SAP_Operador.modules.versionamento import camadas, painel, provider as versioning
+    from SAP_Operador.modules.versionamento.client import ServiceError
+
+    def senha_no_projeto():
+        return QgsExpressionContextUtils.projectScope(project).hasVariable('productiontools:password')
+    # Os registros de salvamento sem resposta numa pasta só desta prova (vazia).
+    pasta=Path(tempfile.mkdtemp(prefix='sap-pendentes-'))
+    versioning.PENDING_DIRECTORY=pasta
+
+    # D6: login ------------------------------------------------------------------------
+    check('D6: depois do login o projeto não tem a variável da senha (a de um projeto antigo saiu)',not senha_no_projeto())
+    check('D6: a senha do login fica só na memória',ctrl.getRememberedPassword()=='senha-de-teste')
+
+    serviceBase=ctrl.getVersioningServiceBase()
+    cobter=layers['cobter_massa_dagua_a']
+    nome=cobter.fields().indexFromName('nome')
+    reports=versioning_reports()
+
+    # Edição sobre geração vencida -------------------------------------------------------
+    realOverlap=painel.OverlapDialog.exec
+    def sobreposicao(decision,seen):
+        def run(dialog):
+            seen['linhas']=[(dialog.table.item(r,0).text(),dialog.table.item(r,1).text(),dialog.table.item(r,3).text(),dialog.table.item(r,4).text())
+                            for r in range(dialog.table.rowCount())]
+            dialog.choose(decision)
+            return QtWidgets.QDialog.DialogCode.Accepted
+        return run
+    for decision,mine,server,expected in ((versioning.OVERLAP_TAKE_SERVER,'Lago B meu','Lago B do serviço','Lago B do serviço'),
+                                          (versioning.OVERLAP_KEEP_MINE,'Lago B meu de novo','Lago B do serviço 2','Lago B meu de novo')):
+        target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f2)
+        cobter.startEditing(); cobter.changeAttributeValue(target.id(),nome,mine)
+        with estado.lock:
+            estado.features['cobter_massa_dagua_a'][estado.f2]['properties']['nome']=server
+            estado.generation+=1
+        check('geração vencida: o salvamento é recusado ('+decision+')',not cobter.commitChanges(False) and cobter.isModified())
+        painel.reload_layers([cobter])
+        seen={}
+        try:
+            painel.OverlapDialog.exec=sobreposicao(decision,seen)
+            saved=cobter.commitChanges(False)
+        finally:
+            painel.OverlapDialog.exec=realOverlap
+        stored=estado.features['cobter_massa_dagua_a'][estado.f2]['properties']['nome']
+        check('recarregada: a tela lista o campo que o serviço também mudou, e vale a escolha ('+decision+')',
+              saved and seen.get('linhas')==[(estado.f2,'nome',server,mine)] and stored==expected,
+              (saved,seen,stored,cobter.commitErrors()))
+        cobter.commitChanges(True)
+    # Campos diferentes: o operador muda o nome, o serviço muda o tipo; nada a perguntar.
+    target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f2)
+    cobter.startEditing(); cobter.changeAttributeValue(target.id(),nome,'Lago B final')
+    with estado.lock:
+        estado.features['cobter_massa_dagua_a'][estado.f2]['properties']['tipo_massa_dagua']=2
+        estado.generation+=1
+    cobter.commitChanges(False); painel.reload_layers([cobter]); seen={}
+    try:
+        painel.OverlapDialog.exec=sobreposicao(None,seen)
+        saved=cobter.commitChanges(True)
+    finally:
+        painel.OverlapDialog.exec=realOverlap
+    stored=estado.features['cobter_massa_dagua_a'][estado.f2]['properties']
+    check('campos diferentes: sem pergunta, o nome do operador e o tipo do serviço ficam',
+          saved and not seen and stored['nome']=='Lago B final' and stored['tipo_massa_dagua']==2,(saved,seen,stored))
+
+    # Salvamento sem resposta (J3) ----------------------------------------------------------
+    def registros(): return sorted(pasta.glob('*.json'))
+    def cortar(depois):
+        """POST /features sem resposta: `depois` o servidor grava e a resposta se perde;
+        senão o pedido não chega. Devolve a função que desfaz o corte."""
+        client=painel.connection_for(serviceBase).client; real=client.request_text
+        def request_text(path,body_text=None,method=None,timeout=30):
+            if method=='POST' and path.endswith('/features'):
+                if depois: real(path,body_text,method,timeout)
+                raise ServiceError('Servidor SAP inacessível: tempo esgotado')
+            return real(path,body_text,method,timeout)
+        client.request_text=request_text
+        return lambda:setattr(client,'request_text',real)
+    def adicionar(layer,identity=None,name='Lago J3'):
+        feature=QgsFeature(layer.fields())
+        index=layer.fields().indexFromName('dsg_id')
+        feature.setAttribute(index,identity or layer.dataProvider().defaultValue(index))
+        feature.setAttribute(layer.fields().indexFromName('nome'),name); feature.setAttribute(layer.fields().indexFromName('tipo_massa_dagua'),1)
+        feature.setGeometry(QgsGeometry.fromWkt('POLYGON((-50.94 -30,-50.93 -30,-50.93 -29.99,-50.94 -29.99,-50.94 -30))'))
+        layer.addFeature(feature)
+        return str(feature['dsg_id'])
+    def reabrir():
+        for layer in [l for l in project.mapLayers().values() if l.providerType()=='dsgversioning' and camadas.tabelaDaCamada(l)[1]=='cobter_massa_dagua_a']:
+            if layer.isEditable(): layer.rollBack()
+            project.removeMapLayer(layer.id())
+        n=len(log['mensagens'])
+        loaded,_=camadas.abrirCamadas(serviceBase,ctrl.sapActivity.getVersioning(),[{'schema':'edgv','nome':'cobter_massa_dagua_a'}])
+        return project.mapLayer(loaded[0]),[m for m in log['mensagens'][n:] if m['titulo']=='Salvamento sem resposta']
+
+    for depois,trecho in ((True,'chegou ao servidor: 1 inclusão(ões), 0 alteração(ões), 0 exclusão(ões). Não redesenhe'),
+                          (False,'não chegou: refaça essas edições')):
+        cobter.startEditing(); identity=adicionar(cobter,name='Lago J3 '+('chegou' if depois else 'perdido'))
+        undo=cortar(depois)
+        try: saved=cobter.commitChanges(False)
+        finally: undo()
+        files=registros()
+        record=json.loads(files[0].read_text(encoding='utf-8')) if len(files)==1 else {}
+        check('J3 ('+('gravado' if depois else 'não gravado')+'): sem resposta, o registro fica no perfil antes do fechamento',
+              not saved and record.get('inserts')==[identity] and record.get('dataset')=='cobter_massa_dagua_a' and
+              (identity in estado.features['cobter_massa_dagua_a'])==depois,(saved,record,cobter.commitErrors()))
+        # "Fechamento" do QGIS: o buffer e a instância do provedor se vão, o arquivo fica.
+        cobter,avisos=reabrir()
+        check('J3 ('+('gravado' if depois else 'não gravado')+'): o registro sobrevive ao fechamento e a reabertura avisa',
+              len(avisos)==1 and trecho in avisos[0]['texto'] and not registros(),(avisos,[f.name for f in registros()]))
+
+    # A repetição do mesmo pedido noutra instância do provedor reusa o request_id.
+    cobter.startEditing(); identity=adicionar(cobter,name='Lago repetido')
+    undo=cortar(False)
+    try: cobter.commitChanges(False)
+    finally: undo()
+    first=json.loads(registros()[0].read_text(encoding='utf-8'))['request_id']
+    cobter.rollBack(); project.removeMapLayer(cobter.id())
+    # Outra instância do provedor, aberta como abrirCamadas abre, sem a conferência
+    # da reabertura (o serviço que não respondeu a ela deixa o registro no disco).
+    again=QgsVectorLayer(versioning.make_uri(serviceBase,estado.atividade,'cobter_massa_dagua_a','edgv','cobter_massa_dagua_a'),
+                         'cobter_massa_dagua_a','dsgversioning')
+    versioning.attach_layer(again); project.addMapLayer(again)
+    again.startEditing(); adicionar(again,identity,'Lago repetido')
+    saved=again.commitChanges(False)
+    posts=[p for p in estado.pedidos if p['method']=='POST' and p['path'].endswith('/features')]
+    check('J3: o mesmo pedido, noutra instância do provedor, sai com o mesmo request_id e grava uma vez',
+          saved and posts[-1]['body']['request_id']==first and identity in estado.features['cobter_massa_dagua_a'] and not registros(),
+          (saved,posts[-1]['body'].get('request_id'),first,again.commitErrors()))
+    cobter=again
+
+    # request_reused: frase própria, e o salvamento seguinte sai com identificador novo.
+    used=next(iter(estado.pedidos_salvamento))
+    target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f3)
+    cobter.startEditing(); cobter.changeAttributeValue(target.id(),nome,'Lago C reusado')
+    client=painel.connection_for(serviceBase).client; real=client.request_text
+    def reusar(path,body_text=None,method=None,timeout=30):
+        if method=='POST' and path.endswith('/features'):
+            body=json.loads(body_text); body['request_id']=used; body_text=json.dumps(body)
+        return real(path,body_text,method,timeout)
+    client.request_text=reusar
+    try: saved=cobter.commitChanges(False)
+    finally: client.request_text=real
+    last=reports.last if reports else None
+    check('request_reused: recusa com a frase própria, não a genérica',
+          not saved and last is not None and 'já tinha sido usado com outro conteúdo' in last[2] and 'Nada foi gravado neste salvamento' not in last[2],last)
+    saved=cobter.commitChanges(True)
+    posts=[p for p in estado.pedidos if p['method']=='POST' and p['path'].endswith('/features')]
+    check('request_reused: salvar de novo manda identificador novo e grava',
+          saved and posts[-1]['body']['request_id']!=used and estado.features['cobter_massa_dagua_a'][estado.f3]['properties']['nome']=='Lago C reusado',
+          (saved,cobter.commitErrors()))
+
+    # Marcas de revisão pendentes não bloqueiam o desfazer -----------------------------------
+    gridIds,_=camadas.abrirCamadas(serviceBase,ctrl.sapActivity.getVersioning(),[{'schema':'edgv','nome':'aux_grid_revisao_a'}])
+    grid=project.mapLayer(gridIds[0])
+    cell=servidor_falso._id()
+    with estado.lock:
+        estado.features['aux_grid_revisao_a'][cell]={'id':cell,'properties':{'rank':0,'visited':False,'atividade_id':101,'unidade_trabalho_id':55,'etapa_id':9},
+                                                     'geometry':servidor_falso.square(-51.0,-30.0)}
+        estado.generation+=1
+    painel.reload_layers([cobter,grid])
+    target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f3)
+    cobter.startEditing(); cobter.changeAttributeValue(target.id(),nome,'Lago C a desfazer'); check('salvar a edição a desfazer',cobter.commitChanges(True))
+    mark=next(f for f in grid.getFeatures() if f['dsg_id']==cell)
+    grid.startEditing(); grid.changeAttributeValue(mark.id(),grid.fields().indexFromName('visited'),True)
+    grid.setCustomProperty(painel.REVIEW_MARKS_PROPERTY,True)
+    iface.activeLayer.return_value=cobter
+    panel=painel.VersioningPanel(None,iface,serviceBase,ctrl.sapActivity.getVersioning())
+    panel.undoButton.click()
+    buffered=grid.editBuffer().changedAttributeValues() if grid.isEditable() else {}
+    check('marcas de revisão pendentes: o desfazer da edição do operador passa, e as marcas ficam no buffer, sem ir ao serviço',
+          estado.features['cobter_massa_dagua_a'][estado.f3]['properties']['nome']=='Lago C reusado' and grid.isModified() and
+          mark.id() in buffered and estado.features['aux_grid_revisao_a'][cell]['properties']['visited'] is False and
+          'marcas de revisão' in panel.notice.text(),(panel.notice.text(),buffered,estado.features['aux_grid_revisao_a'][cell]['properties']))
+    check('marcas de revisão salvas depois do desfazer: vão sobre o estado relido',grid.commitChanges(True) and
+          estado.features['aux_grid_revisao_a'][cell]['properties']['visited'] is True,grid.commitErrors())
+    grid.setCustomProperty(painel.REVIEW_MARKS_PROPERTY,False)
+
+    # D6: projeto salvo e reaberto ------------------------------------------------------------
+    arquivo=Path(tempfile.mkdtemp(prefix='sap-projeto-'))/'atividade.qgs'
+    check('D6: projeto salvo',project.write(str(arquivo)))
+    check('D6: o arquivo do projeto não guarda a senha','productiontools:password' not in arquivo.read_text(encoding='utf-8'))
+    qgisApi.setProjectVariable('productiontools:password','senha-de-teste')
+    sap.sapApi._loginCredentials=None
+    pedidas=[]
+    realGetText=QtWidgets.QInputDialog.getText
+    class Ajustes:
+        def checkPluginUpdates(self): return False
+        def initSaveTimer(self): pass
+    class Monitor:
+        def start(self): pass
+        def stop(self): pass
+    settings,monitor=ctrl.prodToolsSettings,getattr(ctrl,"canvasMonitoring",None)
+    ctrl.prodToolsSettings=Ajustes(); ctrl.canvasMonitoring=Monitor()
+    logins=len([p for p in estado.pedidos if p['path']=='/api/login'])
+    try:
+        QtWidgets.QInputDialog.getText=staticmethod(lambda *a,**k:(pedidas.append(a[1:3]) or ('senha-de-teste',True)))
+        ctrl.readProjectCallback()
+    finally:
+        QtWidgets.QInputDialog.getText=realGetText
+        ctrl.prodToolsSettings,ctrl.canvasMonitoring=settings,monitor
+    check('D6: projeto reaberto pede a senha de novo e tira a variável antiga',
+          len(pedidas)==1 and not senha_no_projeto() and len([p for p in estado.pedidos if p['path']=='/api/login'])==logins+1 and
+          ctrl.getRememberedPassword()=='senha-de-teste',(pedidas,senha_no_projeto()))
 
 
 def versioning_reports():

@@ -73,12 +73,36 @@ class ReviewToolBar:
             return False
         return True
 
+    @staticmethod
+    def featuresInLayerCrs(outputLayer, gridLayer):
+        """As células da grade nova no SRC da camada de grade.
+
+        O CreateReviewGrid do DsgTools gera a grade no SRC da moldura (o da
+        unidade de trabalho, em geral UTM), e a aux_grid_revisao_a pode estar
+        noutro (4674 na base de extração): o addFeatures não reprojeta, então
+        a geometria passa pelo transform antes do makeFeaturesCompatible."""
+        sourceCrs = outputLayer.crs()
+        destCrs = gridLayer.crs()
+        features = list(outputLayer.getFeatures())
+        if not (sourceCrs.isValid() and destCrs.isValid()) or sourceCrs == destCrs:
+            return features
+        transform = core.QgsCoordinateTransform(
+            sourceCrs, destCrs, core.QgsProject.instance().transformContext()
+        )
+        for feature in features:
+            if not feature.hasGeometry():
+                continue
+            geometry = core.QgsGeometry(feature.geometry())
+            geometry.transform(transform)
+            feature.setGeometry(geometry)
+        return features
+
     def populateGridLayerWithOutputLayerFeatures(self, gridLayer, outputLayer):
         gridLayer.startEditing()
         gridLayer.beginEditCommand('SAP Operador: populando grid')
         gridLayer.addFeatures(
             core.QgsVectorLayerUtils.makeFeaturesCompatible(
-                outputLayer.getFeatures(),
+                self.featuresInLayerCrs(outputLayer, gridLayer),
                 gridLayer
             )
         )

@@ -7,6 +7,7 @@ from SAP_Operador.modules.qgis.inputs.wms import Wms
 from SAP_Operador.modules.qgis.inputs.wfs import Wfs
 from SAP_Operador.modules.qgis.inputs.virtualLayer import VirtualLayer
 from SAP_Operador.modules.qgis.inputs.arcGisMapServer import ArcGisMapServer
+from SAP_Operador.modules.qgis.inputs.httpDownload import HttpDownload
 
 class InputDataFactory:
 
@@ -20,6 +21,7 @@ class InputDataFactory:
             6: Wms,
             7: Wfs,
             8: Wms,
+            9: HttpDownload,
             10: ArcGisMapServer,
             100: VirtualLayer
         }
