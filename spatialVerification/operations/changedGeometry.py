@@ -19,8 +19,10 @@ class ChangedGeometry( Operation ):
 
     def checkChangedGeometry(self, changedGeometries):
         activeVectorLayer = self.qgis.getActiveVectorLayer()
-        workspaceGeometry = self.getWorkspaceGeometry()
-        if not workspaceGeometry:
+        # A moldura no SRC da camada; None (moldura sem EPSG, transformação que
+        # falha) não desfaz nada.
+        workspaceGeometry = self.getWorkspaceGeometry(activeVectorLayer)
+        if workspaceGeometry is None:
             return
         featKey = sorted(list(changedGeometries.keys()))[0]
         featGeometry = changedGeometries[ featKey ]

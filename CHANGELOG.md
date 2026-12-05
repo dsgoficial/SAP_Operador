@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 3.31.4
+
+Correção de bug:
+- Verificador da moldura: com a unidade de trabalho num EPSG diferente do da camada, o plugin apagava TODA feição adquirida, com "A aquisição da camada ... está fora da moldura!", e desfazia toda geometria editada. O SAP manda a UT no EPSG dela (`SRID=31982;...`, por exemplo); o plugin cortava o `SRID=` e comparava as coordenadas da UT com a feição no SRC da camada (em geral 4674) sem transformar, e nada intersectava. Agora o verificador recebe a moldura com o EPSG e a leva ao SRC da camada ativa antes de comparar, na aquisição e na edição de geometria, no modo remoto e no local. Moldura sem EPSG, EPSG inválido ou transformação que falha desligam a verificação com o motivo no log (aba "SAP Operador"), sem apagar nada do operador. Mesmo conserto da 4.5.0 do SAP 3.0.
+
 ## 3.31.3
 
 Correção de bug:

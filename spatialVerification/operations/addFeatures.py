@@ -19,8 +19,10 @@ class AddFeatures( Operation ):
 
     def checkAddFeature(self, featuresAdded):
         activeVectorLayer = self.qgis.getActiveVectorLayer()
-        workspaceGeometry = self.getWorkspaceGeometry()
-        if not workspaceGeometry:
+        # A moldura no SRC da camada; None (moldura sem EPSG, transformação que
+        # falha) não apaga nada.
+        workspaceGeometry = self.getWorkspaceGeometry(activeVectorLayer)
+        if workspaceGeometry is None:
             return
         featsKeys = sorted( list( featuresAdded.keys() ) )[:2]
         erro = False
