@@ -288,6 +288,10 @@ def justificativa_ao_descartar(c):
     from SAP_Operador.modules.versionamento.conflitos import nucleo
     check=c.check
     a=item_edicao(c,tipo_outro=2); x=item_exclusao(c,'eu'); y=item_exclusao(c,'outro')
+    # A geometria só eu mudei: guardar o nome e o tipo do outro com ela é composição de
+    # verdade. Sem uma mudança só minha, o resultado que guarda tudo o que o outro mudou é o
+    # lado dele inteiro, que `painel.compose` grava como "Manter o deles", não composição.
+    a['theirs']['geometry']=c.servidor_falso.square(-51.0,-30.0,0.02)
     dialog=abrir(c,[a,x,y])
     dialog.select_item(*chave_de(a)); sent=len(resolves(c))
     dialog.reason.setText(''); dialog.mine.click()
@@ -301,8 +305,11 @@ def justificativa_ao_descartar(c):
           dialog.notice.text())
     dialog.set_choice('tipo_massa_dagua','theirs'); dialog.edit.click()
     decision=c.estado.decisoes[-1] if len(resolves(c))>sent else {}
+    resultado=decision.get('result') or {}
     check('composição que guarda tudo o que o outro mudou: grava sem justificativa, com o resumo',
-          decision.get('id')==a['feature_id'] and str(decision.get('reason','')).startswith(painel.COMPOSED_UNJUSTIFIED),decision)
+          decision.get('id')==a['feature_id'] and str(decision.get('reason','')).startswith(painel.COMPOSED_UNJUSTIFIED+': ') and
+          resultado.get('properties',{}).get('nome')=='Lago do bloco' and resultado.get('properties',{}).get('tipo_massa_dagua')==2 and
+          resultado.get('geometry')==a['theirs']['geometry'],decision)
 
     # Exclusão contra edição: painel próprio.
     dialog.select_item(*chave_de(x)); sent=len(resolves(c))
@@ -715,7 +722,7 @@ def presenca(c):
     pedidos=[p['path'] for p in estado.pedidos[antes:] if 'presenca' in p['path']]
     operadores=sorted(f['operador'] for f in layer.getFeatures()) if layer else []
     check('presença: camada só leitura com uma UT por operador, rotulada pelo operador, pelo bloco do pacote',
-          layer is not None and layer.isReadOnly() and operadores==['Cb Silva','Sd Souza'] and layer.labelsEnabled() and
+          layer is not None and layer.readOnly() and operadores==['Cb Silva','Sd Souza'] and layer.labelsEnabled() and
           layer.labeling().settings().fieldName=='operador' and pedidos==['/api/versionamento/bloco/77/presenca'] and
           layer.crs().authid()=='EPSG:4326',(operadores,pedidos,panel.notice.text()))
     check('presença: o botão passa a "Atualizar a presença no bloco"',panel.presenceButton.text()=='Atualizar a presença no bloco')
@@ -723,7 +730,7 @@ def presenca(c):
     panel.presenceButton.click()
     camadas=[l for l in QgsProject.instance().mapLayers().values() if l.customProperty(mapa.PRESENCE_PROPERTY)]
     check('presença atualizada: a mesma camada, com as UTs de agora',
-          len(camadas)==1 and layer is not None and camadas[0].id()==layer.id() and layer.featureCount()==1 and layer.isReadOnly(),
+          len(camadas)==1 and layer is not None and camadas[0].id()==layer.id() and layer.featureCount()==1 and layer.readOnly(),
           (len(camadas),layer.featureCount() if layer else None))
     estado.presenca=None
     panel.presenceButton.click()
