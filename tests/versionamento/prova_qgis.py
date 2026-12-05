@@ -69,6 +69,9 @@ Cenários:
   `validacao_bloqueia`, `aplicar_filtrados`, `revisado_persistente`,
   `divergencia_e_previa`, `presenca`, `somente_leitura` e `recibo`. Cada um
   diz no cabeçalho como reprova o código anterior.
+- Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
+  (o mesmo comando, com o nome do cenário): `teto_leitura`,
+  `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
 Cada verificação nova diz, no texto da função, como reprova o código anterior.
 
 Sem o terceiro argumento, o plugin é o deste repositório. Para reprovar o
@@ -230,6 +233,16 @@ def main():
         qgisApi.setProjectVariable('productiontools:password','senha-de-teste')
     check('login',ctrl.authUser(servidor_falso.USER,'senha-de-teste',url))
     import prova_conflitos
+    import prova_teto
+    if SCENARIO in prova_teto.SCENARIOS:
+        # Teto de uma geometria (2026-12-05): os limites do serviço novo antes de abrir a atividade.
+        prova_teto.preparar(SCENARIO,estado,servidor_falso)
+        ctrl.sapActivity=sap.getActivity()
+        ctrl.loadActivityLayers()
+        layers={layer.name():layer for layer in project.mapLayers().values() if isinstance(layer,QgsVectorLayer) and layer.name()!='moldura'}
+        prova_teto.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,layers=layers,iface=iface,project=project,
+                                               qgisApi=qgisApi,servidor_falso=servidor_falso))
+        return
     if SCENARIO in prova_conflitos.SCENARIOS:
         # Ferramenta de conflito (obra F1 a F4) e o recibo do salvamento: prova_conflitos.py.
         if SCENARIO=='recibo': estado.com_recibo=True

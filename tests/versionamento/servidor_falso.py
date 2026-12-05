@@ -9,6 +9,14 @@ SAP `atividade/:id/previa_conflitos`, `divergencia`, `sessao/decisoes`,
 (rota ausente: 404, como o servidor anterior); e o recibo do salvamento
 `GET /repos/{repo}/saves/{request_id}` com a capability `save_receipt_read`.
 
+Teto de uma geometria (decisão do chefe de 2026-12-05), ligado por cenário:
+`limites` e `capacidades_extra` entram no `/info`; `orcamento_pagina` monta as
+páginas como o serviço (a feição acima do orçamento vai sozinha); o salvamento
+aceita `geometry_wkb` e recusa com 413 o corpo acima de `limits.body_bytes`;
+`falhar_leitura` responde 500 à leitura das classes listadas; e
+`GET .../sessions/{sid}/items/{classe}/{id}/geometry?side=` responde a
+geometria adiada de `geometrias_item` em WKB base64.
+
 Responde, só em memória e só no endereço de loopback que o sistema escolher,
 às rotas que o SAP Operador usa numa atividade versionada (tipo 4) e no
 pacote de um servidor antigo, do tipo 2 (modo `recusa`), que o plugin recusa: login, `distribuicao/verifica`, `distribuicao/finaliza` (409 com
@@ -29,6 +37,7 @@ Suposições do contrato que este servidor encena (contrato-sap.md):
   sessão nesse repositório, e o repasse deixa o operador ler e resolver nela;
 - o SAP põe `X-Dsg-Actor`; o plugin não manda `actor` no corpo.
 """
+import base64
 import copy
 import hashlib
 import json
@@ -88,6 +97,48 @@ def encode_page(spec,features,generation,next_cursor):
                     'encoding':'f64','coordinates':places[1],'rings':places[2],'parts':places[3],'features':places[4]},'map':None}
     text=json.dumps(head,separators=(',',':')).encode('utf-8'); text+=b' '*(-len(text)%8)
     return b'DSGP'+struct.pack('<I',len(text))+text+body
+
+
+WKB_TYPES={1:'Point',2:'LineString',3:'Polygon',4:'MultiPoint',5:'MultiLineString',6:'MultiPolygon'}
+
+
+def wkb_de(geometry):
+    """WKB ISO 2D (little endian) de uma geometria GeoJSON."""
+    kind=geometry['type']; c=geometry['coordinates']
+    def points(seq): return struct.pack('<I',len(seq))+b''.join(struct.pack('<2d',*p[:2]) for p in seq)
+    def body(kind,c):
+        if kind=='Point': return struct.pack('<2d',*c[:2])
+        if kind=='LineString': return points(c)
+        if kind=='Polygon': return struct.pack('<I',len(c))+b''.join(points(r) for r in c)
+        simple=kind[5:]
+        return struct.pack('<I',len(c))+b''.join(struct.pack('<BI',1,TYPES[simple])+body(simple,p) for p in c)
+    return struct.pack('<BI',1,TYPES[kind])+body(kind,c)
+
+
+def geojson_de_wkb(data):
+    """A geometria GeoJSON de um WKB ISO 2D (little endian), como o serviço guarda."""
+    at=[0]
+    def take(fmt):
+        values=struct.unpack_from(fmt,data,at[0]); at[0]+=struct.calcsize(fmt); return values
+    def points():
+        n,=take('<I'); flat=take('<'+str(2*n)+'d')
+        return [[flat[i],flat[i+1]] for i in range(0,2*n,2)]
+    def geometry():
+        order,code=take('<BI')
+        if order!=1 or code not in WKB_TYPES: raise ValueError('WKB fora do que o servidor falso lê')
+        kind=WKB_TYPES[code]
+        if kind=='Point': return kind,list(take('<2d'))
+        if kind=='LineString': return kind,points()
+        if kind=='Polygon':
+            n,=take('<I'); return kind,[points() for _ in range(n)]
+        n,=take('<I'); return kind,[geometry()[1] for _ in range(n)]
+    kind,coordinates=geometry()
+    if at[0]!=len(data): raise ValueError('WKB com bytes a mais')
+    return {'type':kind,'coordinates':coordinates}
+
+
+def vertices(geometry):
+    return sum(len(ring) for part in _rings(geometry) for ring in part) if geometry else 0
 
 
 def _bounds(geometry):
@@ -188,6 +239,12 @@ class Estado:
         self.com_recibo=False; self.so_recibo=False; self.recibo_em='2026-12-03T17:42:00Z'
         # As capabilities da ferramenta de conflito no /info (serviço 3.56.0); False é o serviço anterior.
         self.capacidades_conflito=True
+        # Teto de uma geometria (2026-12-05): limites e capabilities a mais no /info;
+        # o orçamento da página em bytes (None: só a contagem, como antes); as
+        # classes cuja leitura falha (500); as geometrias adiadas dos itens,
+        # {(classe, id): {lado: GeoJSON}}; e o tamanho de cada corpo recebido.
+        self.limites={}; self.capacidades_extra=[]; self.orcamento_pagina=None
+        self.falhar_leitura=set(); self.geometrias_item={}
 
     def itens_da_sessao(self,q,pull,nomes=False):
         """A página de itens como o serviço (`kind` em cada conflito, `both_allowed` na inclusão
@@ -276,6 +333,15 @@ class Estado:
         after=q.get('after') or ''
         rows=[f for f in rows if f['id']>after]
         limit=int(q.get('limit') or 500)
+        if self.orcamento_pagina:
+            # Como o serviço (transport.rs): a página para no orçamento, e a
+            # feição que sozinha passa dele vai sozinha na sua página.
+            kept=[]; used=0
+            for feature in rows[:limit]:
+                size=16*vertices(feature.get('geometry'))+256
+                if kept and used+size>self.orcamento_pagina: break
+                kept.append(feature); used+=size
+            return kept,(kept[-1]['id'] if len(kept)<len(rows) else None)
         nxt=rows[limit-1]['id'] if len(rows)>limit else None
         return rows[:limit],nxt
 
@@ -298,6 +364,10 @@ class Estado:
         dataset=body['dataset']
         if body.get('expected_generation')!=self.generation:
             return 409,{'error':'Geração vencida.','code':'stale_generation'}
+        # `geometry_wkb` (capability `save_wkb`): guardado em GeoJSON, como o serviço o devolve.
+        body=dict(body,**{key:[dict({k:v for k,v in f.items() if k!='geometry_wkb'},
+                                    geometry=geojson_de_wkb(base64.b64decode(f['geometry_wkb'],validate=True)))
+                               if 'geometry_wkb' in f else f for f in body.get(key) or []] for key in ('inserts','updates')})
         violations=[]
         for feature in (body.get('inserts') or [])+(body.get('updates') or []):
             if (feature.get('properties') or {}).get('nome')=='PROIBIDO':
@@ -380,6 +450,7 @@ class Handler(BaseHTTPRequestHandler):
     def _body(self):
         size=int(self.headers.get('Content-Length') or 0)
         raw=self.rfile.read(size) if size else b''
+        self.tamanho=len(raw)
         return json.loads(raw.decode('utf-8')) if raw else None
 
     def do_GET(self): self._route('GET')
@@ -391,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
         q={k:v[-1] for k,v in parse_qs(url.query,keep_blank_values=True).items()}
         body=self._body() if method!='GET' else None
         with estado.lock:
-            estado.pedidos.append({'method':method,'path':url.path,'query':q,'body':body,
+            estado.pedidos.append({'method':method,'path':url.path,'query':q,'body':body,'bytes':getattr(self,'tamanho',0),
                                    'authorization':self.headers.get('Authorization'),'actor_header':self.headers.get('X-Dsg-Actor')})
             path=url.path
             if path=='/api/login' and method=='POST':
@@ -487,8 +558,8 @@ class Handler(BaseHTTPRequestHandler):
                                                   (['session_item_meta','session_review','session_cursor','resolve_both',
                                                     'decision_history','merge_preview','divergence','save_count']
                                                    if estado.capacidades_conflito else [])+
-                                                  (['save_receipt_read'] if estado.com_recibo else []),
-                                   'limits':{'batch_operations':1000}})
+                                                  (['save_receipt_read'] if estado.com_recibo else [])+estado.capacidades_extra,
+                                   'limits':dict({'batch_operations':1000},**estado.limites)})
         parts=path.strip('/').split('/')
         if parts[0]!='repos' or len(parts)<3:
             return self._send(404,{'error':'Rota ausente.'})
@@ -519,12 +590,18 @@ class Handler(BaseHTTPRequestHandler):
             boxes=[_bounds(f['geometry']) for f in rows if f.get('geometry')]
             extent=[min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes)] if boxes else None
             return self._send(200,{'generation':estado.generation,'count':len(rows),'extent':extent})
+        if key==('GET','features') and q.get('dataset') in estado.falhar_leitura:
+            return self._send(500,{'error':'Falha interna na leitura (servidor falso).','code':'internal'})
         if key==('GET','features'):
             rows,nxt=estado.page(q['dataset'],q)
             if q.get('format')=='dsgp1':
                 return self._send(200,encode_page(estado.specs[q['dataset']],rows,estado.generation,nxt),MEDIA_TYPE)
             return self._send(200,{'generation':estado.generation,'next':nxt,'items':[{'feature':f} for f in rows]})
-        if key==('POST','features'): return self._send(*estado.save(repo,body))
+        if key==('POST','features'):
+            most=estado.limites.get('body_bytes')
+            if isinstance(most,int) and self.tamanho>most:
+                return self._send(413,{'error':'Corpo do pedido acima de '+str(most)+' bytes.','code':'too_large'})
+            return self._send(*estado.save(repo,body))
         if key==('GET','saves'):
             # O último salvamento do clone (save.rs `saves`): as identidades que tocou.
             last=estado.saves[-1] if estado.saves else None
@@ -559,6 +636,20 @@ class Handler(BaseHTTPRequestHandler):
                                        'counts':{'conflict':conflicts} if conflicts else {},'cursor':estado.cursor})
             if method=='GET' and rest[2:]==['items']:
                 return self._send(200,estado.itens_da_sessao(q,pull))
+            if method=='GET' and len(rest)==6 and rest[2]=='items' and rest[5]=='geometry':
+                # A geometria adiada de um item (sync_ops.rs `item_geometry`), um lado com `side`.
+                from urllib.parse import unquote
+                found=estado.geometrias_item.get((unquote(rest[3]),unquote(rest[4])))
+                if found is None: return self._send(404,{'error':'Item ausente na sessão.','code':'not_found'})
+                sides=('base','ours','theirs','result')
+                if q.get('side') is not None and q['side'] not in sides:
+                    return self._send(400,{'error':'side deve ser base, ours, theirs ou result.'})
+                answer={'dataset':unquote(rest[3]),'feature_id':unquote(rest[4]),'encoding':'wkb_base64'}
+                for side in sides:
+                    if q.get('side') in (None,side):
+                        geometry=found.get(side)
+                        answer[side]=base64.b64encode(wkb_de(geometry)).decode('ascii') if geometry else None
+                return self._send(200,answer)
             if method=='PUT' and rest[2:]==['cursor']:
                 estado.cursor={'class':body.get('class'),'dsg_id':body.get('dsg_id')}; estado.cursores.append(('servico',dict(estado.cursor)))
                 return self._send(200,{'cursor':estado.cursor})
