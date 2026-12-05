@@ -69,6 +69,7 @@ app=QgsApplication([],True)
 app.initQgis()
 
 log={'cenario':SCENARIO,'plugin':str(PLUGIN_PARENT.name),'checks':{},'mensagens':[]}
+PROVEDORES=[]
 
 
 def check(name,condition,detail=None):
@@ -101,6 +102,9 @@ def flat_points(value):
 def main():
     sys.path.insert(0,str(PLUGIN_PARENT))
     sys.path.insert(0,str(HERE))
+    # O QGIS com interface põe python/plugins no sys.path (o `import processing` do
+    # qgisApi.py depende disso); o python-qgis.bat sem interface não põe.
+    sys.path.append(os.path.join(QgsApplication.prefixPath(),'python','plugins'))
     from qgis.testing import mocked
     import qgis.utils
     iface=mocked.get_iface()
@@ -138,7 +142,11 @@ def logado(iface,ajuste=None,reviewTool=False):
     if not dsgtools: raise SystemExit('Defina DSGTOOLS_PATH (pasta que contém o pacote DsgTools).')
     sys.path.insert(0,dsgtools)
     from DsgTools.core.DSGToolsProcessingAlgs.dsgtoolsProcessingAlgorithmProvider import DSGToolsProcessingAlgorithmProvider
-    QgsApplication.processingRegistry().addProvider(DSGToolsProcessingAlgorithmProvider())
+    # O provedor fica referenciado até o fim (como no plugin do DsgTools): o
+    # temporário perde o lado Python, e o registro passa a listar zero algoritmos
+    # do dsgtools no QGIS 4.2.1 (medido em 2026-12-05).
+    PROVEDORES.append(DSGToolsProcessingAlgorithmProvider())
+    QgsApplication.processingRegistry().addProvider(PROVEDORES[-1])
 
     import servidor_falso
     tipos=[{'tipo_problema_id':1,'tipo_problema':'Problema na geometria'},
@@ -530,6 +538,10 @@ def microcontrole(iface):
     check('4674: comprimento da mudança de geometria em metros (delta)',len(alt)==1 and abs(alt[0]-1000)<10,alt)
     monitor.disconnect_all_signals()
 
+    # As duas camadas de memória respondem a mesma tabela vazia (tabelaDaCamada
+    # pelo uri().table()): o filtro por `camada` não as separa, então o envio da
+    # 4674 sai antes de medir a 31982.
+    del enviados[:]
     utm=QgsVectorLayer('LineString?crs=EPSG:31982','trecho_utm','memory')
     monitorUtm=LayerMonitoring(utm,101,Sap())
     utm.startEditing()
@@ -579,7 +591,12 @@ def atualizador(iface):
     check('projeto reaberto: a conferência espera o fim do evento (depois do novo login)',
           imediato==[] and chamadas==['plugin_path'],(imediato,chamadas))
     log_qgis=[]
-    App.messageLog().messageReceived.connect(lambda message,tag,level:log_qgis.append((tag,message)))
+    # O QGIS 4.2.1 emite só o messageReceivedWithFormat; o messageReceived de três
+    # argumentos não dispara mais (medido em 2026-12-05).
+    if hasattr(App.messageLog(),'messageReceivedWithFormat'):
+        App.messageLog().messageReceivedWithFormat.connect(lambda message,tag,level,fmt:log_qgis.append((tag,message)))
+    else:
+        App.messageLog().messageReceived.connect(lambda message,tag,level:log_qgis.append((tag,message)))
     sap.falhar=True
     ctrl.checkUpdates()
     for _ in range(3): App.processEvents()

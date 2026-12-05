@@ -291,8 +291,9 @@ class LocalProdToolsDockCtrl(ProdToolsCtrl):
 
     def getSapMenus(self):
         menus = self.sapActivity.getMenus()
-        # O menu de aquisição do DsgTools acha a camada ogr pela tabela do
-        # arquivo (f_<hash> no GeoPackage de campo), não pelo nome da camada.
+        # O menu de aquisição do DsgTools acha a camada ogr pelo nome que ele
+        # mesmo lê dela (campo.nomeNosMenus): a classe, no DsgTools com o
+        # layerIdentity, ou a tabela do arquivo (f_<hash>), no anterior.
         return campo.traduzirMenus(menus, self.qgis.getLoadedVectorLayers())
 
     def runRuleStatistics(self, routineData):

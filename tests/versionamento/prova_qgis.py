@@ -994,7 +994,13 @@ def moldura(ctrl,sap,estado,project,iface):
     from qgis.core import (QgsApplication,QgsCoordinateReferenceSystem,QgsCoordinateTransform,QgsFeature,QgsGeometry,
                            QgsVectorLayer)
     capturado=[]
-    QgsApplication.messageLog().messageReceived.connect(lambda message,tag,level:capturado.append((tag,message)))
+    # O QGIS 4.2.1 emite só o messageReceivedWithFormat; o messageReceived de três
+    # argumentos não dispara mais (medido em 2026-12-05).
+    mensagens=QgsApplication.messageLog()
+    if hasattr(mensagens,'messageReceivedWithFormat'):
+        mensagens.messageReceivedWithFormat.connect(lambda message,tag,level,fmt:capturado.append((tag,message)))
+    else:
+        mensagens.messageReceived.connect(lambda message,tag,level:capturado.append((tag,message)))
     ut=QgsGeometry.fromWkt('POLYGON((-51.02 -30.02,-50.9 -30.02,-50.9 -29.95,-51.02 -29.95,-51.02 -30.02))')
     ut.transform(QgsCoordinateTransform(QgsCoordinateReferenceSystem('EPSG:4674'),QgsCoordinateReferenceSystem('EPSG:31982'),project))
     ewkt='SRID=31982;'+ut.asWkt()
