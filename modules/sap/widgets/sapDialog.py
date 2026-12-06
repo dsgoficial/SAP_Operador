@@ -14,6 +14,10 @@ class SapDialog(QtWidgets.QDialog):
         errorMessageBox = self.messageFactory.createMessage('ErrorMessageBox')
         errorMessageBox.show(self, title, message)
 
+    def showWarningMessageBox(self, title, message):
+        warningMessageBox = self.messageFactory.createMessage('WarningMessageBox')
+        warningMessageBox.show(self, title, message)
+
     def showInfoMessageBox(self, title, message):
         infoMessageBox = self.messageFactory.createMessage('InfoMessageBox')
         infoMessageBox.show(self, title, message)
