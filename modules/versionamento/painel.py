@@ -1410,7 +1410,7 @@ class SaveReports:
     def pending(self,repo,kind,message):
         """Aviso, ao reabrir a atividade, do salvamento que ficou sem resposta."""
         self.last_pending=(repo,kind,message)
-        show=QMessageBox.information if kind=='chegou' else QMessageBox.warning
+        show=QMessageBox.information if kind in ('chegou','concluido') else QMessageBox.warning
         show(self.window(),'Salvamento sem resposta',message)
 
     def decide_overlap(self,title,overlaps):

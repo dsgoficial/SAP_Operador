@@ -48,12 +48,16 @@ class ServiceError(ValueError):
     `violations` lista o que o modelo do repositório (ou a permissão da etapa,
     código `permission`) recusou num salvamento (`{dataset, id, field, code,
     detail}` cada), vazia para outro erro. `code` é o código estável do
-    serviço, sobre o qual o plugin decide; a mensagem só se mostra."""
-    def __init__(self,message,status=0,violations=None,code=None):
+    serviço, sobre o qual o plugin decide; a mensagem só se mostra.
+    `answer` é o corpo inteiro da resposta de erro (dict), ou None: o recibo
+    de um salvamento em partes ainda incompleto (404 `save_staged`) traz em
+    `staged` as partes que chegaram e as que faltam."""
+    def __init__(self,message,status=0,violations=None,code=None,answer=None):
         super().__init__(message)
         self.status=status
         self.violations=list(violations or [])
         self.code=code
+        self.answer=answer if isinstance(answer,dict) else None
 
 
 def check_url(url):
@@ -72,8 +76,8 @@ def service_base(sap_server):
 
 
 def _refusal(error,limit=1024*1024):
-    """(mensagem, código, violações) de uma resposta de erro do serviço ou do SAP."""
-    violations=None; code=None
+    """(mensagem, código, violações, corpo) de uma resposta de erro do serviço ou do SAP."""
+    violations=None; code=None; answer=None
     try:
         answer=json.loads(error.read(limit))
         message=answer.get('error') or answer.get('message')
@@ -83,7 +87,7 @@ def _refusal(error,limit=1024*1024):
         if isinstance(listed,list): violations=[item for item in listed if isinstance(item,dict)]
     except (ValueError,KeyError,TypeError,AttributeError,RecursionError):
         message='Falha HTTP '+str(error.code)
-    return message,code,violations
+    return message,code,violations,(answer if isinstance(answer,dict) else None)
 
 
 class Client:
@@ -129,8 +133,8 @@ class Client:
                     return content.decode('utf-8')
             except HTTPError as error:
                 if attempt==0 and self._retry(error): continue
-                message,code,violations=_refusal(error)
-                raise ServiceError(message,error.code,violations,code) from None
+                message,code,violations,answer=_refusal(error)
+                raise ServiceError(message,error.code,violations,code,answer) from None
             except OSError as error:
                 raise ServiceError('Servidor SAP inacessível: '+str(getattr(error,'reason',error))) from None
 
@@ -176,7 +180,7 @@ class Client:
                                   self.feature_page_bytes,self.feature_vertices)
             except HTTPError as error:
                 if attempt==0 and self._retry(error): continue
-                message,code,_=_refusal(error)
+                message,code,_,_=_refusal(error)
                 raise ServiceError(message,error.code,None,code) from None
             except ServiceError:
                 raise

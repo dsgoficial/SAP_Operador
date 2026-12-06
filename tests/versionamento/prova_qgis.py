@@ -72,6 +72,11 @@ Cenários:
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
+- Salvamento em partes, tudo ou nada com retomada (decisão do chefe de
+  2026-12-05), em `prova_partes.py`, contra o serviço REAL (o binário
+  `dsg-service` em modo SAP, endereço e token pelo ambiente; o modo de rodar
+  está no cabeçalho dela): `partes_inteiro`, `partes_operacoes`,
+  `partes_morte` e `partes_recusa`.
 Cada verificação nova diz, no texto da função, como reprova o código anterior.
 
 Sem o terceiro argumento, o plugin é o deste repositório. Para reprovar o
