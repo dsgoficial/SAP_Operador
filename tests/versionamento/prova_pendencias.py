@@ -55,6 +55,9 @@ Os quatro achados que o chefe mandou entrar (2026-12-05):
   sido gravada no servidor; a camada foi relida", com a camada relida. Um 409
   da mesma divisão cuja original saiu por outro evento continua erro, e o 409
   sem queda anterior também. O anterior mostrava o 409 cru e não relia.
+  O alvo de um desfazer sem resposta, guardado antes da repetição, some com o
+  `already_saved` (a divisão que já tinha gravado é o salvamento novo); a
+  junção das obras sem o `drop_pending_undo` nesse caminho deixava o alvo.
 - `linhagem_servico_antigo` (J6): o mesmo, com o serviço anterior, que
   responde o 409 "não existe viva" com o código genérico `conflict` (o
   `linhagem_depois_da_queda` usa o `not_alive` do serviço novo). Nos dois, o
@@ -662,6 +665,13 @@ def linhagem(c,codigo):
         c.check('J6: a camada ainda mostra a original (não foi relida)',estado.f1 in na_camada(),na_camada())
 
         # 2. O operador repete a divisão: 409 "não existe viva" no serviço.
+        # Antes dela, um desfazer sem resposta deixou o alvo no perfil: a
+        # divisão que já tinha gravado é um salvamento novo, e o alvo guardado
+        # (de um salvamento anterior a ela) tem de sumir com o already_saved.
+        from SAP_Operador.modules.versionamento import provider as versioning
+        partes_uri=versioning.parse_uri(cobter.source())
+        versioning.write_pending_undo(partes_uri['service'],partes_uri['repo'],'revisao-anterior-a-divisao')
+        alvo_antes=versioning.pending_undo(partes_uri['service'],partes_uri['repo'])
         selecionar(estado.f1)
         lidas=leituras()
         panel.guard(lambda:panel.split(corte,'divisão que caiu'))
@@ -676,6 +686,9 @@ def linhagem(c,codigo):
         c.check('J6: a camada foi relida (sem a original, com as duas partes)',
                 estado.f1 not in na_camada() and bool(partes) and all(p in na_camada() for p in partes),na_camada())
         c.check('J6: a tentativa sem resposta sai do perfil',not QSettings().value(pendentes,''),QSettings().value(pendentes,''))
+        alvo_depois=versioning.pending_undo(partes_uri['service'],partes_uri['repo'])
+        c.check('J6 ({0}): o alvo de um desfazer sem resposta, guardado antes, some com o already_saved (a divisão gravada é o salvamento novo)'.format(codigo),
+                alvo_antes=='revisao-anterior-a-divisao' and alvo_depois is None,(alvo_antes,alvo_depois))
 
         # 3. Queda na divisão de outra feição, e a original saiu por OUTRO evento
         # (outra operação, outro motivo): o 409 continua erro, com a frase do serviço.
