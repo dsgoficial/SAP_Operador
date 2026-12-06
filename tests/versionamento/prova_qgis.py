@@ -71,7 +71,7 @@ Cenários:
 - Ferramenta de conflito (obra F1 a F4, dezembro de 2026) e o recibo do
   salvamento, em `prova_conflitos.py` (o mesmo comando, com o nome do cenário):
   `arvore_e_teclado`, `justificativa_ao_descartar`, `mudar_decisao`,
-  `ambas_na_inclusao`, `sentido_inverter`, `editar_no_mapa`,
+  `ambas_na_inclusao`, `ambas_lado_renumerado`, `sentido_inverter`, `editar_no_mapa`,
   `validacao_bloqueia`, `aplicar_filtrados`, `revisado_persistente`,
   `divergencia_e_previa`, `presenca`, `somente_leitura` e `recibo`. Cada um
   diz no cabeçalho como reprova o código anterior.
@@ -83,6 +83,10 @@ Cenários:
   e `linhagem_servico_antigo` (J6, com o `not_alive` e com o `conflict`),
   `microcontrole_chave`, `sessao_pendente_por_data` e o verificador real na
   `fila_vazia`.
+- A operação que continua no servidor (decisão do chefe de 2026-12-06), em
+  `prova_andamento.py` (o mesmo comando, com o nome do cenário):
+  `espera_finalizar`, `parar_de_esperar`, `recusa_aviso` e
+  `sem_sessao_nao_abre_conflitos`.
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
@@ -254,6 +258,12 @@ def main():
     import prova_conflitos
     import prova_teto
     import prova_pendencias
+    import prova_andamento
+    if SCENARIO in prova_andamento.SCENARIOS:
+        # A operação que continua no servidor (decisão do chefe de 2026-12-06): prova_andamento.py.
+        prova_andamento.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,
+                                                    qgisApi=qgisApi,servidor_falso=servidor_falso,url=url))
+        return
     if SCENARIO in prova_pendencias.SCENARIOS:
         # Pendências decididas pelo chefe em 2026-12-05 (D7, D8, D10, J14/D9, caminho longo, Finalizar): prova_pendencias.py.
         prova_pendencias.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,

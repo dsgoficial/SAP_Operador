@@ -93,6 +93,11 @@ COMPOSED_UNJUSTIFIED='Composição por campo (sem justificativa)'
 BOTH_UNJUSTIFIED='Ficar com as duas (sem justificativa)'
 BOTH_UNSUPPORTED=('O serviço desta instalação ainda não aceita "Ficar com as duas" na inclusão concorrente. '
                   'Escolha uma das feições, ou fique com a sua e refaça a outra depois de integrar.')
+# As duas inclusões fora da seleção do destino (classe, atributo ou área): o
+# serviço recusa o "ficar com as duas" com 409 `selection` e não grava nada
+# (decisão do chefe de 2026-12-06, contrato seção 14).
+BOTH_SELECTION=('As duas inclusões estão fora da área desta atividade, e "Ficar com as duas" não se aplica: '
+                'fique com uma delas. Nada foi gravado.')
 # Rota ausente no servidor (versão anterior): a tela segue sem o recurso.
 MISSING_ROUTE=(404,405,501)
 UNSUPPORTED={'review':'O servidor desta instalação ainda não guarda a marca de revisado: ela não foi gravada.',
@@ -585,6 +590,7 @@ class SessionResolver:
             try: return self._send(body)
             except ServiceError as error:
                 if getattr(error,'status',0)==400 or missing_route(error): raise ValueError(BOTH_UNSUPPORTED+' ('+str(error)+')') from None
+                if getattr(error,'code',None)=='selection': raise ValueError(BOTH_SELECTION+' ('+str(error)+')') from None
                 raise
         self.hydrate(item)
         if item.get('only_absent'):
@@ -1404,8 +1410,9 @@ class VersioningPanel(QDialog):
             self.message(model_rules.refusal_text(error.violations,'\n') if getattr(error,'violations',None) else refusal_message(error),True)
 
     def message(self,text,error=False,warning=False):
-        # Erro em vermelho; aviso (o que segue no servidor, como o 409
-        # `integracao_em_andamento`) no âmbar do aviso de divergência; o resto em verde.
+        # Erro em vermelho; aviso (o que segue no servidor depois de parar a
+        # espera do 409 `operacao_em_andamento`, ou a recusa do serviço) no âmbar
+        # do aviso de divergência; o resto em verde.
         self.notice.setText(text)
         self.notice.setStyleSheet('color: #a23434;' if error else 'color: #8a5a00;' if warning else 'color: #176e69;')
 

@@ -1,11 +1,7 @@
 from qgis.PyQt import QtWidgets, uic, QtGui, QtCore
 import os
 from SAP_Operador.modules.sap.widgets.sapDialog import SapDialog
-
-# O 409 do `finaliza` cuja etapa passou do teto e segue no serviço de
-# versionamento (SAP 3.0, decisão do chefe de 2026-12-06): `codigo` do corpo,
-# levado pelo `SapHttpError`.
-INTEGRACAO_EM_ANDAMENTO = 'integracao_em_andamento'
+from SAP_Operador.modules.sap.api.sapHttp import avisoDoVersionamento
 
 class EndActivityDialog(SapDialog):
 
@@ -77,10 +73,13 @@ class EndActivityDialog(SapDialog):
             # O botão volta habilitado, com o nome digitado: o operador tenta de
             # novo sem redigitar (antes ficava desabilitado até redigitar).
             self.updateEndButton()
-            if getattr(e, 'codigo', None) == INTEGRACAO_EM_ANDAMENTO:
-                # A integração continua no servidor (409 do SAP): não falhou,
-                # e o Finalizar seguinte confere a mesma tarefa.
-                self.showWarningMessageBox('Aviso', str(e))
+            # O 409 de andamento (o operador parou de esperar a barra: o aviso
+            # já saiu) e a recusa do serviço (a frase dele) não são erro do
+            # plugin: aviso, e o Finalizar seguinte retoma ou tenta de novo.
+            aviso = avisoDoVersionamento(e)
+            if aviso is not None:
+                if aviso:
+                    self.showWarningMessageBox('Aviso', aviso)
                 return
             self.showErrorMessageBox('Erro', str(e))
 

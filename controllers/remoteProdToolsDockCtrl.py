@@ -9,6 +9,7 @@ from qgis.PyQt import sip
 
 from SAP_Operador.modules.versionamento import camadas
 from SAP_Operador.modules.versionamento.regras import aplicarRegrasDeFormatacao
+from SAP_Operador.modules.sap.api.sapHttp import avisoDoVersionamento
 
 # Código do SAP para "sem atividades disponíveis para iniciar" (D8).
 FILA_VAZIA = 'fila_vazia'
@@ -109,6 +110,13 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                 )
                 self.cleanupAfterNoActivities()
                 self.closeOperatorWindow()
+            elif avisoDoVersionamento(e) is not None:
+                # O início da próxima atividade que continua no servidor (o
+                # operador parou de esperar a barra, que já avisou) ou que o
+                # serviço recusou: aviso com a frase do SAP, não "erro inesperado".
+                if avisoDoVersionamento(e):
+                    QMessageBox.warning(self.qgis.getMainWindow(), "Aviso", avisoDoVersionamento(e),
+                                        QMessageBox.StandardButton.Ok)
             else:
                 QMessageBox.warning(
                     self.qgis.getMainWindow(),
@@ -882,9 +890,11 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             if answer.get('atualizado'):
                 from SAP_Operador.modules.versionamento import painel
                 painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
-            show = (self.showErrorMessageBox if answer.get('erro') else
-                    self.showWarningMessageBox if answer.get('aviso') else self.showInfoMessageBox)
-            show(self.productionTools, 'Aviso', answer.get('mensagem') or 'Atualização pedida.')
+            # `avisado`: o operador parou de esperar a barra, que já avisou.
+            if not answer.get('avisado'):
+                show = (self.showErrorMessageBox if answer.get('erro') else
+                        self.showWarningMessageBox if answer.get('aviso') else self.showInfoMessageBox)
+                show(self.productionTools, 'Aviso', answer.get('mensagem') or 'Atualização pedida.')
         return False
 
     def saveVersionedLayers(self):

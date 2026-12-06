@@ -1,8 +1,31 @@
-import json, requests, socket
+import json, requests, socket, time
 
 from SAP_Operador.modules.sap.interfaces.ISapApi import ISapApi
+from SAP_Operador.modules.versionamento import andamento
 
 TIMEOUT = 60 * 3
+
+# O 409 da operação que continua no servidor (contrato do versionamento no SAP
+# 3.0, seção 20) e o da tarefa que o serviço recusou. O primeiro, o
+# `_requestWithRetry` espera sozinho, com a barra de progresso
+# (`modules/versionamento/andamento.py`, decisão do chefe de 2026-12-06); só
+# chega a quem chama quando o operador para de esperar (`avisado`) ou quando a
+# operação do 409 é outra (o `atualizar` com o Finalizar em andamento). O
+# segundo não se repete: é aviso com a frase do serviço.
+OPERACAO_EM_ANDAMENTO = andamento.IN_PROGRESS
+RECUSA_VERSIONAMENTO = andamento.REFUSAL
+
+
+def avisoDoVersionamento(error):
+    """O aviso de uma recusa do SAP que não é erro: None quando `error` não é o
+    409 de andamento nem a recusa do serviço (quem chama mostra o erro); '' quando
+    a espera já avisou (nada mais a mostrar); senão a frase do SAP, para uma
+    caixa de AVISO, com o botão habilitado."""
+    if getattr(error, 'codigo', None) not in (OPERACAO_EM_ANDAMENTO, RECUSA_VERSIONAMENTO):
+        return None
+    if getattr(error, 'avisado', False):
+        return ''
+    return str(error)
 
 
 class VersioningConflict(Exception):
@@ -18,10 +41,14 @@ class SapHttpError(Exception):
     ausente (404 de servidor anterior) do resto. A mensagem é a do servidor.
     `codigo` é o identificador estável que o SAP põe no corpo (`codigo`), ou
     None: quem decide pelo caso lê o código, nunca a frase (D8, 4.5.0)."""
-    def __init__(self, message, status=0, codigo=None):
+    def __init__(self, message, status=0, codigo=None, avisado=False, dados=None):
         super().__init__(message)
         self.status = status
         self.codigo = codigo
+        # `avisado`: a espera do andamento já mostrou o aviso (o operador parou
+        # de esperar); quem chama não mostra outra caixa.
+        self.avisado = avisado
+        self.dados = dados if isinstance(dados, dict) else {}
 
 
 class SapHttp(ISapApi):
@@ -66,14 +93,35 @@ class SapHttp(ISapApi):
             headers['authorization'] = self.getToken()
         kwargs['headers'] = headers
         kwargs['timeout'] = TIMEOUT
+        inicio = time.monotonic()
         response = getattr(self._session, method)(url, **kwargs)
         # No SAP 3.0 o token vencido responde 401; o 403 é falta de perfil, e
         # refazer o login não o resolve.
         if response.status_code == 401 and not self._isReAuthenticating and self._reAuth():
             kwargs['headers']['authorization'] = self.getToken()
             response = getattr(self._session, method)(url, **kwargs)
+        response = self._esperarAndamento(response, method, url, kwargs, inicio)
         self.checkError(response)
         return response
+
+    def _esperarAndamento(self, response, method, url, kwargs, inicio):
+        # O 409 `operacao_em_andamento` da mesma operação: o plugin repete o
+        # pedido sozinho, com a barra de progresso, até a resposta final
+        # (decisão do chefe de 2026-12-06). Parar de esperar sobe como
+        # SapHttpError `avisado`, com o código do andamento.
+        if not andamento.should_wait(response, url, method):
+            return response
+        try:
+            return andamento.wait(
+                response, method, url,
+                body=kwargs.get('data'),
+                headers=lambda: dict(kwargs.get('headers') or {}, authorization=self.getToken()),
+                renew_login=lambda: not self._isReAuthenticating and self._reAuth(),
+                timeout=TIMEOUT,
+                started=inicio
+            )
+        except andamento.WaitStopped as parada:
+            raise SapHttpError(parada.message, 409, OPERACAO_EM_ANDAMENTO, avisado=True, dados=parada.data)
 
     def httpPost(self, url, postData, headers):
         return self._requestWithRetry('post', url, data=json.dumps(postData), headers=headers)
@@ -181,7 +229,8 @@ class SapHttp(ISapApi):
         raise SapHttpError(
             message or 'Erro {0} no servidor SAP.'.format(response.status_code),
             response.status_code,
-            self._serverCode(response)
+            self._serverCode(response),
+            dados=(andamento.body_of(response) or {}).get('dados')
         )
 
     def httpPutJson(self, url, postData):
