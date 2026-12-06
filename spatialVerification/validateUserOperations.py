@@ -69,16 +69,23 @@ class ValidateUserOperations(QtCore.QObject):
                 pass
 
     def checkOperations(self):
-        self.addFeatures.validate()
-        self.changedGeometry.validate()
+        # Parado (stop sem start), não há operação a validar.
+        for operation in (self.addFeatures, self.changedGeometry):
+            if operation is not None:
+                operation.validate()
     
     def stop(self):
+        """Idempotente (4.5.0): o segundo stop(), ou o stop() sem start(), não
+        levanta. A fila vazia para o verificador a cada pedido, e antes o
+        segundo `del` quebrava com AttributeError (e o start() seguinte também,
+        porque começa por stop())."""
         self.disconnectLayers()
+        self.trackList = []
         self.finishOperations()
 
     def finishOperations(self):
-        del self.addFeatures
-        del self.changedGeometry
+        self.addFeatures = None
+        self.changedGeometry = None
 
     
     

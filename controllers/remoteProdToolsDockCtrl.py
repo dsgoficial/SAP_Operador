@@ -68,6 +68,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         # nunca no projeto; a variável de um projeto antigo sai aqui.
         self.qgis.removeProjectVariable('productiontools:password')
         self.qgis.setSettingsVariable('productiontools:server', server)
+        # Login (de outro usuário ou do mesmo): a estatística volta a "não rodada".
+        self.resetRuleStatistics()
         return self.sap.authUser(username, password, server)
 
     def getRememberedPassword(self):
@@ -85,6 +87,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                 return
             self.removeDock()
             self.sapActivity = self.sap.getActivity()
+            self.resetRuleStatistics(self.sapActivity)
             if self.sapActivity is None:
                 return
             self.loadShortcuts()
@@ -117,6 +120,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         return True
 
     def cleanupAfterNoActivities(self):
+        self.resetRuleStatistics()
         if hasattr(self, 'validateUserOperations') and self.validateUserOperations:
             self.validateUserOperations.stop()
         if hasattr(self, 'canvasMonitoring') and self.canvasMonitoring:
@@ -140,6 +144,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         if sapActivity is None and self.prodToolsSettings.checkPluginUpdates() is True:
             return None
         self.sapActivity = self.sap.getActivity() if sapActivity is None else sapActivity
+        self.resetRuleStatistics(self.sapActivity)
         if not self.sapActivity:
             return
         self.loadShortcuts()
@@ -199,6 +204,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                 self.externalSession['reautenticar']
             )
         self.sapActivity = sapActivity
+        self.resetRuleStatistics(self.sapActivity)
         self.loadShortcuts()
         self.loadChangeStyleTool( self.sapActivity.getStylesName() )
         self.productionTools = self.guiFactory.makeRemoteProductionToolsDock(self, sap)
@@ -565,6 +571,23 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         rootNode.removeChildNode(oldGroup)
         utils.iface.mapCanvas().freeze(False)
 
+    def resetRuleStatistics(self, activity=None):
+        """A atividade corrente mudou (início, próxima atividade, fila vazia,
+        atividade aberta por outro plugin, projeto aberto ou novo, login): a
+        Estatística de Regras volta a "não rodada" (RULE_STATISTICS_NOT_RUN).
+        Antes, a rodada com zero numa atividade liberava o Finalizar da
+        seguinte na mesma sessão do QGIS. A atividade sem regras não tem o que
+        rodar e começa em 0, como na carga das camadas."""
+        self.total_rule_violations = RULE_STATISTICS_NOT_RUN
+        if not activity:
+            return
+        try:
+            rules = activity.getRules()
+        except (KeyError, TypeError, AttributeError):
+            return
+        if not rules:
+            self.total_rule_violations = 0
+
     def ruleStatisticsRefusal(self):
         """O motivo de a Estatística de Regras barrar o Finalizar, ou None: não
         rodou nesta atividade (RULE_STATISTICS_NOT_RUN) ou achou violações (D10)."""
@@ -626,6 +649,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
     def readProjectCallback(self):
         if self.productionTools:
             self.productionTools.close()
+        # Projeto reaberto: a estatística rodada antes, nesta sessão do QGIS, não vale.
+        self.resetRuleStatistics()
 
         # D6 (4.5.0): a senha de um projeto antigo sai do projeto ao abri-lo.
         self.qgis.removeProjectVariable('productiontools:password')
@@ -649,6 +674,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
 
         if self.sap.isValidActivity():
+            self.resetRuleStatistics(self.sap.getActivityDataModel())
             self.reconnectVersionedLayers()
             self.prodToolsSettings.initSaveTimer()
             self.canvasMonitoring.start()
@@ -667,6 +693,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
     def createProjectCallback(self):
         if self.productionTools:
             self.productionTools.close()
+        self.resetRuleStatistics()
         self.canvasMonitoring.stop()
         self.stopMicrocontrole()
 

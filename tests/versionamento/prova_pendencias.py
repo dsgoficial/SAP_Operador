@@ -38,6 +38,29 @@ falhou, e o log diz quais.
 - `caminho_longo`: com a pasta do perfil do QGIS acima de 200 caracteres, o
   plugin avisa ao abrir (barra de mensagens e log, com a orientação) e de novo
   no primeiro "Entrar"; com caminho curto, nada. O anterior não avisava.
+
+Os quatro achados que o chefe mandou entrar (2026-12-05):
+
+- `troca_de_atividade`: a Estatística de Regras rodada com zero numa atividade
+  não libera o Finalizar da seguinte. Volta a "não rodada" na próxima atividade
+  (reload), no início pelo botão, na atividade aberta por outro plugin, no
+  projeto novo ou reaberto, no login e na fila vazia; a atividade sem regras
+  começa em 0 e segue para o diálogo. O anterior guardava o zero.
+- `fila_vazia` (acima) roda com o verificador da moldura REAL: duas filas
+  vazias seguidas param o verificador duas vezes, sem exceção, e o start()
+  depois do stop() funciona. O anterior apagava os atributos com `del`, e o
+  segundo stop() levantava AttributeError.
+- `linhagem_depois_da_queda` (J6): a divisão que grava e cai sem resposta; a
+  repetição leva o 409 "não existe viva", e o operador vê "A operação já tinha
+  sido gravada no servidor; a camada foi relida", com a camada relida. Um 409
+  da mesma divisão cuja original saiu por outro evento continua erro, e o 409
+  sem queda anterior também. O anterior mostrava o 409 cru e não relia.
+- `microcontrole_chave`: a fila do microcontrole é por usuário e atividade
+  (`<base>:<usuario>:<atividade>`); a fila global antiga sai no início do
+  microcontrole (enviada, e a recusada descartada com log), a chave antiga é
+  apagada, sem rede ela fica guardada, e a ilegível sai com o conteúdo no log;
+  a fila antiga do mesmo usuário é reenviada e a de outro usuário fica. O
+  anterior tinha uma chave só por máquina.
 """
 import json
 import threading
@@ -47,7 +70,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-SCENARIOS=('fila_vazia','estatistica_regras','finalizar_sem_salvar','microcontrole_fila','tempo_limite','caminho_longo')
+SCENARIOS=('fila_vazia','estatistica_regras','finalizar_sem_salvar','microcontrole_fila','tempo_limite','caminho_longo',
+           'troca_de_atividade','linhagem_depois_da_queda','microcontrole_chave')
 
 COBTER='cobter_massa_dagua_a'
 
@@ -162,12 +186,16 @@ def fila_vazia(c):
     fechou=[]
     realClose=c.ctrl.closeOperatorWindow
     c.ctrl.closeOperatorWindow=lambda:fechou.append(1)
-    # O verificador da moldura sem atividade aberta: o stop() dele apaga os
-    # atributos (`del`), e um segundo stop() sem start() levanta AttributeError
-    # (achado da prova, fora do D8); aqui só se registra que a limpeza o parou.
-    paradas=[]
-    realValidate=c.ctrl.validateUserOperations
-    c.ctrl.validateUserOperations=SimpleNamespace(stop=lambda:paradas.append(1))
+    # O verificador da moldura REAL: a fila vazia o para a cada pedido, e as
+    # duas filas vazias seguidas abaixo dão dois stop() sem start() no meio.
+    paradas=[]; excecoes=[]
+    validador=c.ctrl.validateUserOperations
+    realStop=validador.stop
+
+    def stop():
+        paradas.append(1)
+        return realStop()
+    validador.stop=stop
     try:
         casos=[
             ('frase nova com o código fila_vazia',400,
@@ -186,17 +214,20 @@ def fila_vazia(c):
             c.ctrl.productionTools=QtWidgets.QDockWidget()
             n=len(c.log['mensagens'])
             iniciou=len([p for p in c.estado.pedidos if p['path']=='/api/distribuicao/inicia'])
-            resultado=c.ctrl.reload()
+            try:
+                resultado=c.ctrl.reload(); excecao=None
+            except Exception as error:
+                resultado=None; excecao=repr(error); excecoes.append((rotulo,excecao))
             pediu=len([p for p in c.estado.pedidos if p['path']=='/api/distribuicao/inicia'])==iniciou+1
             info=[m for m in mensagens(c,n,'information') if 'Não há atividades disponíveis' in m['texto']]
             erro=[m for m in mensagens(c,n,'warning') if 'erro inesperado' in m['texto']]
             if vazia:
                 c.check('D8, {0}: "Não há atividades disponíveis" e a janela fecha'.format(rotulo),
-                        pediu and resultado is False and len(info)==1 and not erro and fechou==[1],
-                        (pediu,resultado,mensagens(c,n),fechou))
+                        excecao is None and pediu and resultado is False and len(info)==1 and not erro and fechou==[1],
+                        (excecao,pediu,resultado,mensagens(c,n),fechou))
             else:
                 c.check('D8, {0}: é erro, não fila vazia'.format(rotulo),
-                        pediu and resultado is False and not info and len(erro)==1 and corpo['message'] in erro[0]['texto'] and fechou==[],
+                        excecao is None and pediu and resultado is False and not info and len(erro)==1 and corpo['message'] in erro[0]['texto'] and fechou==[],
                         (pediu,resultado,mensagens(c,n),fechou))
         # O código chega no erro do SAP, lido do corpo.
         from SAP_Operador.modules.sap.api.sapHttp import SapHttpError
@@ -208,11 +239,18 @@ def fila_vazia(c):
         c.check('D8: o SapHttpError traz o status e o codigo do corpo',
                 isinstance(erro,SapHttpError) and erro.status==400 and getattr(erro,'codigo',None)=='fila_vazia',
                 (type(erro).__name__,getattr(erro,'status',None),getattr(erro,'codigo',None)))
-        c.check('D8: a fila vazia limpou o verificador da moldura (cleanupAfterNoActivities)',len(paradas)==2,paradas)
+        c.check('Duas filas vazias seguidas com o verificador real: dois stop() sem start() no meio, sem exceção',
+                len(paradas)==2 and not excecoes,(paradas,excecoes))
+        try:
+            validador.start(); realStop(); realStop(); validador.checkOperations(); depois=None
+        except Exception as error:
+            depois=repr(error)
+        c.check('Verificador: start() depois do stop(), stop() repetido e checkOperations() parado não levantam',
+                depois is None and validador.addFeatures is None and validador.changedGeometry is None,depois)
     finally:
         sf.Handler._route=original
         c.ctrl.closeOperatorWindow=realClose
-        c.ctrl.validateUserOperations=realValidate
+        validador.__dict__.pop('stop',None)
 
 
 # D10 ------------------------------------------------------------------------------
@@ -479,3 +517,280 @@ def caminho_longo(c):
     finally:
         QgsApplication.qgisSettingsDirPath=real
         QgisApi.load=load
+
+
+# Achado 1: a estatística volta a "não rodada" quando a atividade muda ------------------
+
+def troca_de_atividade(c):
+    from qgis.PyQt import QtWidgets
+    from SAP_Operador.controllers.prodToolsCtrl import ProdToolsCtrl
+    ctrl=c.ctrl
+    carregar(c)
+    chamadas=dialogo_de_finalizar(c)
+    pacote=c.estado.pacote
+
+    def atividade(identidade,regras=True):
+        def novo():
+            dados=pacote()
+            dados['atividade']['id']=identidade
+            if not regras: dados['atividade']['regras']=[]
+            return dados
+        c.estado.pacote=novo
+
+    def finalizar():
+        n=len(c.log['mensagens']); antes=len(chamadas)
+        ctrl.showEndActivityDialog()
+        return mensagens(c,n),len(chamadas)-antes
+
+    def rodar(violacoes):
+        ProdToolsCtrl.runRuleStatistics=lambda self,routineData:{'Preencher atributo: Tipo de massa d água vazio':list(range(violacoes))}
+        ctrl.runRuleStatistics({'ruleStatistics':[]})
+
+    def tentar(acao):
+        try:
+            return acao(),None
+        except Exception as error:
+            # O resto da carga com o iface simulado não é o que se prova aqui.
+            return None,repr(error)
+
+    def barrou(rotulo,quando):
+        msgs,dialogos=finalizar()
+        nao_rodou=[m for m in msgs if 'ainda não rodou' in m['texto']]
+        c.log.setdefault('troca',{})[rotulo]=quando
+        c.check('Troca de atividade, {0}: a estatística volta a "não rodada" e o Finalizar barra'.format(rotulo),
+                ctrl.total_rule_violations is None and dialogos==0 and len(nao_rodou)==1,
+                (ctrl.total_rule_violations,dialogos,msgs,quando))
+    real=ProdToolsCtrl.runRuleStatistics
+    try:
+        rodar(0)
+        msgs,dialogos=finalizar()
+        c.check('Atividade A com a estatística rodada em zero: o Finalizar segue para o diálogo',
+                ctrl.total_rule_violations==0 and dialogos==1,(ctrl.total_rule_violations,dialogos,msgs))
+
+        # Próxima atividade (o reload do fim da atividade e da fila).
+        atividade(102)
+        ctrl.productionTools=QtWidgets.QDockWidget()
+        quando=tentar(ctrl.reload)
+        c.check('Próxima atividade pelo reload: é a B (102)',ctrl.sapActivity is not None and ctrl.sapActivity.getId()==102,
+                (ctrl.sapActivity.getId() if ctrl.sapActivity else None,quando))
+        barrou('próxima atividade (reload)',quando)
+
+        rodar(0)
+        barrou('início pelo botão (loadDockWidget)',tentar(lambda:ctrl.loadDockWidget(c.sap.getActivity())))
+        rodar(0)
+        barrou('atividade aberta por outro plugin',tentar(lambda:ctrl.loadDockWidgetExternally(c.sap.getActivity(),c.sap)))
+        rodar(0)
+        barrou('projeto novo',tentar(ctrl.createProjectCallback))
+        rodar(0)
+        ctrl.askProjectPassword=lambda *a,**k:''
+        barrou('projeto reaberto',tentar(ctrl.readProjectCallback))
+        rodar(0)
+        barrou('login',tentar(lambda:ctrl.authUser(c.servidor_falso.USER,'senha',c.url)))
+        rodar(0)
+        barrou('fila vazia',tentar(ctrl.cleanupAfterNoActivities))
+
+        # A atividade sem regras não tem o que rodar: começa em 0, mesmo depois de
+        # uma atividade com violações.
+        rodar(3)
+        atividade(103,regras=False)
+        ctrl.productionTools=QtWidgets.QDockWidget()
+        quando=tentar(ctrl.reload)
+        msgs,dialogos=finalizar()
+        c.check('Próxima atividade sem regras (103), depois de uma com 3 violações: começa em 0 e o Finalizar segue',
+                ctrl.sapActivity is not None and ctrl.sapActivity.getId()==103 and ctrl.total_rule_violations==0 and dialogos==1,
+                (ctrl.sapActivity.getId() if ctrl.sapActivity else None,ctrl.total_rule_violations,dialogos,msgs,quando))
+    finally:
+        ProdToolsCtrl.runRuleStatistics=real
+        c.estado.pacote=pacote
+
+
+# Achado 3 (J6): a repetição da linhagem que caiu depois de gravada -------------------
+
+def linhagem_depois_da_queda(c):
+    from qgis.PyQt.QtCore import QSettings
+    from SAP_Operador.modules.versionamento import painel
+    pendentes='productiontools:versionamento:linhagem_sem_resposta'
+    QSettings().remove(pendentes)
+    layers=carregar(c)
+    cobter=layers[COBTER]
+    estado=c.estado
+    c.iface.activeLayer.return_value=cobter
+    panel=painel.VersioningPanel(None,c.iface,c.ctrl.getVersioningServiceBase(),c.ctrl.sapActivity.getVersioning())
+
+    def selecionar(dsg_id):
+        alvo=[f.id() for f in cobter.getFeatures() if f['dsg_id']==dsg_id]
+        cobter.selectByIds(alvo)
+        return alvo
+
+    def posts(): return len([p for p in estado.pedidos if p['method']=='POST' and '/lineage/' in p['path']])
+
+    def na_camada(): return sorted(f['dsg_id'] for f in cobter.getFeatures())
+    try:
+        # 1. A divisão grava e a conexão cai antes da resposta.
+        corte='LINESTRING(-50.995 -30.01,-50.995 -29.98)'
+        selecionar(estado.f1)
+        n=posts(); geracao=estado.generation
+        estado.cair_linhagem=1
+        panel.guard(lambda:panel.split(corte,'divisão que caiu'))
+        queda=panel.notice.text()
+        partes=list(estado.lineage.get(estado.f1,{}).get('successors',[]))
+        c.check('J6: a divisão gravou no serviço e a resposta não chegou (o operador vê a falta de conexão)',
+                posts()==n+1 and estado.generation==geracao+1 and estado.f1 not in estado.features[COBTER] and len(partes)==2 and
+                'inacessível' in queda,(posts()-n,estado.generation-geracao,partes,queda))
+        c.check('J6: a camada ainda mostra a original (não foi relida)',estado.f1 in na_camada(),na_camada())
+
+        # 2. O operador repete a divisão: 409 "não existe viva" no serviço.
+        selecionar(estado.f1)
+        panel.guard(lambda:panel.split(corte,'divisão que caiu'))
+        texto=panel.notice.text()
+        c.check('J6: a repetição foi ao serviço e não gravou de novo',posts()==n+2 and estado.generation==geracao+1,
+                (posts()-n,estado.generation-geracao))
+        c.check('J6: o operador vê "A operação já tinha sido gravada no servidor; a camada foi relida", sem o 409 cru',
+                texto.startswith('A operação já tinha sido gravada no servidor; a camada foi relida.') and 'não existe viva' not in texto and
+                bool(partes) and all(p in texto for p in partes),texto)
+        c.check('J6: a camada foi relida (sem a original, com as duas partes)',
+                estado.f1 not in na_camada() and bool(partes) and all(p in na_camada() for p in partes),na_camada())
+        c.check('J6: a tentativa sem resposta sai do perfil',not QSettings().value(pendentes,''),QSettings().value(pendentes,''))
+
+        # 3. Queda na divisão de outra feição, e a original saiu por OUTRO evento
+        # (outra operação, outro motivo): o 409 continua erro, com a frase do serviço.
+        corte2='LINESTRING(-50.975 -30.01,-50.975 -29.98)'
+        selecionar(estado.f2)
+        estado.cair_linhagem=1
+        panel.guard(lambda:panel.split(corte2,'outra divisão que caiu'))
+        gravou=estado.f2 in estado.lineage
+        if gravou:
+            estado.lineage[estado.f2]['reason']='depreciada por outra pessoa'
+            estado.lineage[estado.f2]['operation']='deprecate'
+        antes=na_camada()
+        selecionar(estado.f2)
+        panel.guard(lambda:panel.split(corte2,'outra divisão que caiu'))
+        texto=panel.notice.text()
+        c.check('J6: depois da queda, o 409 cuja original saiu por outro evento continua erro (a frase do serviço, sem "já tinha sido gravada")',
+                gravou and 'não existe viva' in texto and 'já tinha sido gravada' not in texto,(gravou,texto))
+        c.check('J6: esse erro não relê a camada como sucesso',na_camada()==antes,(antes,na_camada()))
+
+        # 4. O 409 sem queda anterior: a original de f3 deixou de existir no serviço
+        # (outra sessão) sem tentativa guardada aqui, com a linhagem que coincidiria.
+        estado.features[COBTER].pop(estado.f3)
+        estado.lineage[estado.f3]={'operation':'split','successors':['x1','x2'],'reason':'divisão sem queda'}
+        selecionar(estado.f3)
+        corte3='LINESTRING(-50.955 -30.01,-50.955 -29.98)'
+        panel.guard(lambda:panel.split(corte3,'divisão sem queda'))
+        texto=panel.notice.text()
+        c.check('J6: o 409 sem queda anterior continua erro, mesmo com a linhagem que coincidiria',
+                'não existe viva' in texto and 'já tinha sido gravada' not in texto,texto)
+    finally:
+        QSettings().remove(pendentes)
+
+
+# Achado 4: a fila do microcontrole por usuário e atividade ---------------------------
+
+def microcontrole_chave(c):
+    from qgis.core import QgsFeature,QgsGeometry,QgsVectorLayer
+    from qgis.PyQt.QtCore import QSettings
+    from SAP_Operador.modules.sap.api.sapHttp import SapHttp
+    from SAP_Operador.monitoring.layer import Layer as LayerMonitoring, BUFFER_KEY as FEICAO
+    from SAP_Operador.monitoring.screen import BUFFER_KEY as TELA
+    recebidos=[]
+
+    def responder(method,path,body):
+        marca=body.get('marca') if isinstance(body,dict) else None
+        recebidos.append((path.rsplit('/',1)[-1],marca))
+        if marca=='recusado':
+            return 400,{'version':'3.40.0','success':False,'message':'"dados[0].camada" is required','dados':None}
+        return 201,{'version':'3.40.0','success':True,'message':'ok'}
+    server,url=servidor(responder)
+    api=SapHttp(); api.setServer(url); api.setToken('tok-prova')
+    fechado,url_fechado=servidor(responder); fechado.shutdown(); fechado.server_close()
+    sem_rede=SapHttp(); sem_rede.setServer(url_fechado); sem_rede.setToken('tok-prova')
+    s=QSettings()
+
+    def do_microcontrole(): return [k for k in QSettings().allKeys() if k.startswith(FEICAO) or k.startswith(TELA)]
+
+    def limpar():
+        for k in do_microcontrole(): QSettings().remove(k)
+    # O perfil de quem roda a prova não perde nada: as chaves do microcontrole
+    # voltam como estavam no fim.
+    guardadas={k:s.value(k) for k in do_microcontrole()}
+    limpar()
+    capturado=capturar_log()
+    ctrl=c.ctrl
+    usuario=c.servidor_falso.USER
+    outro='outra.pessoa'
+    realApi=ctrl.sap.sapApi
+
+    def fila(chave):
+        valor=QSettings().value(chave)
+        try: return [p.get('marca') for p in json.loads(valor)] if valor else []
+        except ValueError: return valor
+
+    def iniciar(cliente):
+        ctrl.sap.sapApi=cliente
+        n=len(capturado)
+        try:
+            ctrl.startMicrocontrole([]); erro=None
+        except Exception as error:
+            erro=repr(error)
+        return erro,[m for _,m in capturado[n:]]
+
+    class Sap:
+        def __init__(self,api): self.api=api
+        def saveLayerTrack(self,payload): return self.api.saveLayerTrack(payload)
+    try:
+        # 1. A chave de cada monitor tem o usuário e a atividade.
+        camada=QgsVectorLayer('LineString?crs=EPSG:4674','trecho_'+uuid.uuid4().hex[:6],'memory')
+        try:
+            ana=LayerMonitoring(camada,101,Sap(sem_rede),usuario); bia=LayerMonitoring(camada,102,Sap(sem_rede),outro); erro=None
+            chaves=(ana.buffer.key,bia.buffer.key)
+        except Exception as error:
+            ana=bia=None; erro=repr(error); chaves=None
+        c.check('Microcontrole: a chave da fila tem usuário e atividade, e cada um a sua',
+                erro is None and chaves==(FEICAO+':'+usuario+':101',FEICAO+':'+outro+':102'),(erro,chaves))
+        if ana is not None:
+            bia.disconnect_all_signals()
+            camada.startEditing()
+            f=QgsFeature(camada.fields()); f.setGeometry(QgsGeometry.fromWkt('LINESTRING(-51 -30,-50.99 -30)'))
+            camada.addFeature(f); camada.commitChanges()
+            esperar_eventos()
+            c.check('Microcontrole: sem rede, o envio vai só para a fila do usuário e da atividade dele',
+                    len(fila(chaves[0]))==1 and fila(chaves[1])==[] and fila(FEICAO)==[],(fila(chaves[0]),fila(chaves[1]),fila(FEICAO)))
+            ana.disconnect_all_signals()
+        limpar()
+
+        # 2. A fila global antiga sai no início do microcontrole, com a recusa no log;
+        # a fila antiga do mesmo usuário (atividade 99) vai, a de outro usuário fica.
+        s.setValue(FEICAO,json.dumps([{'atividade_id':101,'marca':'velho1','dados':[]},{'atividade_id':101,'marca':'recusado','dados':[]},
+                                      {'atividade_id':77,'marca':'velho2','dados':[]}]))
+        s.setValue(TELA,json.dumps([{'atividade_id':101,'marca':'tela_velho','dados':[]}]))
+        s.setValue(FEICAO+':'+usuario+':99',json.dumps([{'atividade_id':99,'marca':'anterior','dados':[]}]))
+        s.setValue(FEICAO+':'+outro+':98',json.dumps([{'atividade_id':98,'marca':'de_outro','dados':[]}]))
+        ctrl.sapActivity=c.sap.getActivity()
+        del recebidos[:]
+        erro,log=iniciar(api)
+        c.check('Microcontrole: a fila global antiga foi enviada no início (feição e tela), a recusada descartada com log',
+                erro is None and ('feicao','velho1') in recebidos and ('feicao','recusado') in recebidos and ('feicao','velho2') in recebidos and
+                ('tela','tela_velho') in recebidos and any('descartado' in m and 'recusado' in m for m in log) and
+                any('fila antiga' in m for m in log),(erro,recebidos,log))
+        c.check('Microcontrole: as chaves globais antigas foram apagadas',not s.contains(FEICAO) and not s.contains(TELA),
+                (s.value(FEICAO),s.value(TELA)))
+        c.check('Microcontrole: a fila antiga do mesmo usuário foi reenviada e apagada; a de outro usuário ficou intacta',
+                ('feicao','anterior') in recebidos and not s.contains(FEICAO+':'+usuario+':99') and ('feicao','de_outro') not in recebidos and
+                fila(FEICAO+':'+outro+':98')==['de_outro'],(recebidos,fila(FEICAO+':'+usuario+':99'),fila(FEICAO+':'+outro+':98')))
+
+        # 3. Sem rede, a fila antiga fica guardada (nada se perde), com aviso no log.
+        s.setValue(FEICAO,json.dumps([{'atividade_id':101,'marca':'v1','dados':[]},{'atividade_id':101,'marca':'v2','dados':[]}]))
+        erro,log=iniciar(sem_rede)
+        c.check('Microcontrole: sem rede, a fila antiga continua na chave antiga, com o aviso no log',
+                erro is None and fila(FEICAO)==['v1','v2'] and any('fila antiga' in m and '2 guardado' in m for m in log),(erro,fila(FEICAO),log))
+
+        # 4. A fila antiga ilegível sai com o conteúdo no log.
+        s.setValue(FEICAO,'{quebrado')
+        erro,log=iniciar(api)
+        c.check('Microcontrole: a fila antiga ilegível sai, com o conteúdo no log',
+                erro is None and not s.contains(FEICAO) and any('ilegível' in m and '{quebrado' in m for m in log),(erro,s.value(FEICAO),log))
+    finally:
+        ctrl.sap.sapApi=realApi
+        server.shutdown(); server.server_close()
+        limpar()
+        for k,v in guardadas.items(): QSettings().setValue(k,v)

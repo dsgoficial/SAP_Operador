@@ -2,9 +2,12 @@ from qgis.core import QgsVectorLayer, QgsWkbTypes, QgsFeatureRequest, QgsDistanc
 from qgis.PyQt import sip
 
 from SAP_Operador.timers.timer import Timer
-from SAP_Operador.monitoring.buffer import MonitoringBuffer, isServerRefusal, logDiscard
+from SAP_Operador.monitoring.buffer import MonitoringBuffer, bufferKey, isServerRefusal, logDiscard
 from SAP_Operador.modules.versionamento.camadas import tabelaDaCamada
 
+# Base da chave: a fila de cada usuário e atividade fica em
+# `<BUFFER_KEY>:<usuario>:<atividade>` (bufferKey); BUFFER_KEY sozinha é a fila
+# global de antes da 4.5.0, migrada no início do microcontrole.
 BUFFER_KEY = 'productiontools:monitoring:feicao:buffer'
 FLUSH_INTERVAL = 30 * 1000
 
@@ -18,7 +21,7 @@ class Layer:
     e bufferizado em QSettings e reenviado no proximo flush bem sucedido.
     """
 
-    def __init__(self, layer, activityId, sap):
+    def __init__(self, layer, activityId, sap, user=None):
         if not isinstance(layer, QgsVectorLayer):
             raise ValueError("layer must be a QgsVectorLayer instance")
 
@@ -27,7 +30,7 @@ class Layer:
         self.sap = sap
         # Nome da tabela e fixo para a camada; resolve uma vez (nao por flush).
         self.table = tabelaDaCamada(layer)[1]
-        self.buffer = MonitoringBuffer(BUFFER_KEY)
+        self.buffer = MonitoringBuffer(bufferKey(BUFFER_KEY, user, activityId))
         self.distance_area = self.make_distance_area(layer)
         self.changed_ids = set()
         self.updated_length = {}

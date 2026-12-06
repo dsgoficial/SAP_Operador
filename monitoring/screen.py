@@ -8,8 +8,9 @@ from qgis.core import (
 from datetime import datetime
 
 from SAP_Operador.timers.timer import Timer
-from SAP_Operador.monitoring.buffer import MonitoringBuffer, isServerRefusal, logDiscard
+from SAP_Operador.monitoring.buffer import MonitoringBuffer, bufferKey, isServerRefusal, logDiscard
 
+# Base da chave, como em layer.py: a fila é por usuário e atividade (4.5.0).
 BUFFER_KEY = 'productiontools:monitoring:tela:buffer'
 SAMPLE_INTERVAL = 30 * 1000
 FLUSH_SIZE = 5
@@ -24,11 +25,11 @@ class Screen(QtCore.QObject):
     (sem rede), o lote e bufferizado em QSettings e reenviado depois.
     """
 
-    def __init__(self, activityId, sap, qgis=None):
+    def __init__(self, activityId, sap, qgis=None, user=None):
         super(Screen, self).__init__()
         self.activityId = activityId
         self.sap = sap
-        self.buffer = MonitoringBuffer(BUFFER_KEY, qgis)
+        self.buffer = MonitoringBuffer(bufferKey(BUFFER_KEY, user, activityId), qgis)
         self.points = []
         self.hasChangedCanvas = False
         self.cronTimer = Timer()

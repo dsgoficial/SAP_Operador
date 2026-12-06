@@ -38,7 +38,7 @@ import json
 import time
 from uuid import uuid4
 
-from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtCore import QSettings,Qt
 from qgis.PyQt.QtGui import QColor,QFont
 from qgis.PyQt.QtWidgets import (QAbstractItemView,QApplication,QCheckBox,QComboBox,QDialog,QDialogButtonBox,
     QFormLayout,QHBoxLayout,QLabel,QLineEdit,QMessageBox,QPlainTextEdit,QPushButton,QSplitter,QTableWidget,
@@ -1087,21 +1087,95 @@ def lineage_target(layer):
     return parts,source,sorted(selected,key=lambda item:item[0])
 
 
+# J6 (4.5.0): a divisão ou a fusão que caiu sem resposta e já estava gravada.
+# A repetição lê a geração nova e leva outro request_id, e o serviço recusa com
+# 409 "não existe viva" (provado no serviço real, controle_acervo,
+# service/tests/process_crash.rs, nos pontos depois_do_commit e
+# antes_de_responder). O 409 traz só `code: "conflict"`, o mesmo de qualquer
+# recusa de linhagem (sync/src/lineage.rs, Error::invalid): o plugin decide pelo
+# estado e não pelo texto. Guarda no perfil a tentativa sem resposta, chaveada
+# por (repo, operação, classe, originais) e sem a geração; no 409 dessa mesma
+# operação, lê a linhagem das originais: depreciadas por um evento da mesma
+# operação com o mesmo motivo, a operação já estava gravada.
+LINEAGE_ALREADY_SAVED='A operação já tinha sido gravada no servidor; a camada foi relida.'
+LINEAGE_PENDING_SETTING='productiontools:versionamento:linhagem_sem_resposta'
+LINEAGE_PENDING_LIMIT=50
+
+
+def lineage_pending_key(repo,operation,dataset,body):
+    originals=[body['id']] if operation=='split' else sorted(body.get('ids') or [])
+    return json.dumps([repo,operation,dataset,originals],ensure_ascii=False)
+
+
+def lineage_pending(change=None):
+    """As tentativas de linhagem sem resposta guardadas no perfil ({chave: motivo});
+    `change(pendentes)` altera e grava."""
+    settings=QSettings()
+    try: pending=json.loads(settings.value(LINEAGE_PENDING_SETTING,'') or '{}')
+    except (TypeError,ValueError): pending={}
+    if not isinstance(pending,dict): pending={}
+    if change is not None:
+        change(pending)
+        while len(pending)>LINEAGE_PENDING_LIMIT: pending.pop(next(iter(pending)))
+        if pending: settings.setValue(LINEAGE_PENDING_SETTING,json.dumps(pending,ensure_ascii=False))
+        else: settings.remove(LINEAGE_PENDING_SETTING)
+    return pending
+
+
+def lineage_already_saved(client,repo,operation,dataset,body,reason):
+    """A resposta da operação que já estava gravada (como a do serviço, com
+    `already_saved`), lida da linhagem das originais, ou None: alguma original
+    ainda viva, sem evento desta operação com este motivo, ou a leitura falhou."""
+    originals=[body['id']] if operation=='split' else list(body.get('ids') or [])
+    found=None
+    for dsg_id in originals:
+        try: lineage=client.request('/repos/'+repo+'/lineage'+query(dataset=dataset,id=dsg_id))
+        except ServiceError: return None
+        if not isinstance(lineage,dict) or lineage.get('alive') is not False: return None
+        event=next((e for e in lineage.get('successors') or [] if e.get('operation')==operation and e.get('reason')==reason),None)
+        if event is None: return None
+        successors=[m.get('id') for m in event.get('successors') or []]
+        if found is not None and successors!=found: return None
+        found=successors
+    if not found: return None
+    return {'parts':found,'already_saved':True} if operation=='split' else {'result':found[0],'already_saved':True}
+
+
+def reload_layer(layer):
+    if layer.isValid(): layer.removeSelection(); layer.reload(); layer.updateExtents(); layer.triggerRepaint()
+
+
 def lineage_request(client,layer,parts,operation,body,attempts):
-    """Um salvamento de linhagem: geração atual, request_id estável para o mesmo conteúdo, releitura da camada."""
+    """Um salvamento de linhagem: geração atual, request_id estável para o mesmo conteúdo, releitura da camada.
+    A repetição da operação que caiu depois de gravada volta com `already_saved` (J6)."""
     repo=parts['repo']
     status=client.request('/repos/'+repo+'/status')
     payload=dict(body,expected_generation=status['generation'],dataset=parts['dataset'])
     content=json.dumps([repo,operation,payload],sort_keys=True,ensure_ascii=False)
     request_id=attempts.setdefault(content,str(uuid4()))
+    pending=lineage_pending_key(repo,operation,parts['dataset'],body)
     try:
         answer=json.loads(client.request_text('/repos/'+repo+'/lineage/'+operation,values.dumps(dict(payload,request_id=request_id)),'POST'))
     except ServiceError as error:
+        code=getattr(error,'status',0)
         # Resposta do serviço encerra o identificador; só a falta dela o guarda.
-        if getattr(error,'status',0): attempts.pop(content,None)
+        if code: attempts.pop(content,None)
+        if not code:
+            lineage_pending(lambda p:p.__setitem__(pending,body.get('reason')))
+            raise
+        stored=lineage_pending()
+        if code==409 and pending in stored:
+            answer=lineage_already_saved(client,repo,operation,parts['dataset'],body,stored[pending])
+            if answer is not None:
+                lineage_pending(lambda p:p.pop(pending,None))
+                reload_layer(layer)
+                return answer
+        # Outra recusa (4xx) encerra a tentativa; o 5xx não diz se gravou.
+        if code<500: lineage_pending(lambda p:p.pop(pending,None))
         raise
     attempts.pop(content,None)
-    if layer.isValid(): layer.removeSelection(); layer.reload(); layer.updateExtents(); layer.triggerRepaint()
+    if pending in lineage_pending(): lineage_pending(lambda p:p.pop(pending,None))
+    reload_layer(layer)
     return answer
 
 
@@ -1137,7 +1211,8 @@ def split(client,layer,cutWkt,reason,attempts):
     label=source._label(dsg_id)
     members=[{'properties':feature['properties'],'geometry':source.geometry_to_api(piece,label)} for piece in [geometry]+list(pieces)]
     answer=lineage_request(client,layer,parts,'split',{'id':dsg_id,'parts':members,'reason':reason},attempts)
-    return 'Feição '+dsg_id+' dividida em '+str(len(answer['parts']))+' partes ('+', '.join(answer['parts'])+'); a original foi depreciada.',answer
+    text='Feição '+dsg_id+' dividida em '+str(len(answer['parts']))+' partes ('+', '.join(answer['parts'])+'); a original foi depreciada.'
+    return (LINEAGE_ALREADY_SAVED+' '+text if answer.get('already_saved') else text),answer
 
 
 def fuse(client,layer,prevail,reason,attempts):
@@ -1155,7 +1230,8 @@ def fuse(client,layer,prevail,reason,attempts):
         raise ValueError(str(error)+' As feições selecionadas precisam formar uma única geometria da classe.') from None
     properties=next(item[1]['properties'] for item in selected if item[0]==prevail)
     answer=lineage_request(client,layer,parts,'fuse',{'ids':ids,'result':{'properties':properties,'geometry':geometry},'reason':reason},attempts)
-    return str(len(ids))+' feições fundidas em '+str(answer['result'])+'; as originais foram depreciadas.',answer
+    text=str(len(ids))+' feições fundidas em '+str(answer['result'])+'; as originais foram depreciadas.'
+    return (LINEAGE_ALREADY_SAVED+' '+text if answer.get('already_saved') else text),answer
 
 
 def history(client,repo,dataset,dsg_id,after=0):

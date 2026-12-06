@@ -1,6 +1,8 @@
 import json
+import re
 
 from qgis import core
+from qgis.PyQt import QtCore
 
 from SAP_Operador.modules.qgis.qgisApi import QgisApi
 
@@ -41,6 +43,80 @@ def logDiscard(payload, error):
     )
 
 
+def bufferKey(base, user, activityId):
+    """Chave da fila de UMA atividade de UM usuário (4.5.0): `<base>:<usuario>:<atividade>`.
+    Antes a fila era uma só por máquina (`base`), e o envio guardado de um
+    operador saía no login do seguinte, misturado com a atividade dele."""
+    return '{0}{1}'.format(userPrefix(base, user), keyPart(activityId))
+
+
+def keyPart(value):
+    return re.sub(r'[^0-9A-Za-z_.-]', '_', str(value if value not in (None, '') else 'sem_usuario'))
+
+
+def userPrefix(base, user):
+    return '{0}:{1}:'.format(base, keyPart(user))
+
+
+def userKeys(base, user):
+    """As chaves de fila deste usuário, de qualquer atividade."""
+    prefix = userPrefix(base, user)
+    return [key for key in QtCore.QSettings().allKeys() if key.startswith(prefix)]
+
+
+def logMessage(text, level=core.Qgis.MessageLevel.Info):
+    core.QgsMessageLog.logMessage(text, LOG_TAG, level)
+
+
+def flushUserBuffers(base, user, sender, qgis=None):
+    """Reenvia as filas das atividades anteriores DESTE usuário (o envio da
+    atividade que já terminou não fica preso na chave dela); a fila que esvazia
+    sai do QSettings. Devolve o total de envios que continuam guardados."""
+    left = 0
+    for key in userKeys(base, user):
+        buffer = MonitoringBuffer(key, qgis)
+        if buffer.flush(sender):
+            buffer.clear()
+        else:
+            left += len(buffer._load())
+    return left
+
+
+def migrateLegacyBuffer(base, sender, qgis=None):
+    """A fila global de antes da 4.5.0 (`base`, sem usuário nem atividade na
+    chave) sai uma vez, nunca em silêncio: cada envio vai ao SAP (os payloads
+    trazem `atividade_id`), o que o SAP recusa é descartado com registro no log
+    (como no flush), e a chave antiga é apagada quando esvazia. Sem rede, o que
+    resta fica nela para o próximo início de microcontrole. A fila antiga
+    ilegível é descartada com o conteúdo no log. Devolve (enviados ou
+    descartados, restantes)."""
+    buffer = MonitoringBuffer(base, qgis)
+    raw = buffer.qgis.getSettingsVariable(base)
+    if raw in (None, ''):
+        return 0, 0
+    payloads = buffer._load()
+    if not payloads:
+        if str(raw).strip() not in ('[]', ''):
+            logMessage(
+                'Microcontrole: a fila antiga ({0}) estava ilegível e foi descartada: {1}'.format(base, str(raw)[:500]),
+                core.Qgis.MessageLevel.Warning
+            )
+        buffer.clear()
+        return 0, 0
+    emptied = buffer.flush(sender)
+    left = 0 if emptied else len(buffer._load())
+    logMessage(
+        'Microcontrole: fila antiga ({0}, de antes da chave por usuário e atividade): {1} envio(s) '
+        'enviado(s) ou descartado(s) com registro, {2} guardado(s) para a próxima tentativa.'.format(
+            base, len(payloads) - left, left
+        ),
+        core.Qgis.MessageLevel.Info if emptied else core.Qgis.MessageLevel.Warning
+    )
+    if emptied:
+        buffer.clear()
+    return len(payloads) - left, left
+
+
 class MonitoringBuffer:
     """Buffer offline para os payloads de microcontrole.
 
@@ -75,6 +151,9 @@ class MonitoringBuffer:
 
     def isEmpty(self):
         return not self._load()
+
+    def clear(self):
+        QtCore.QSettings().remove(self.key)
 
     def flush(self, sender):
         """Tenta reenviar os payloads bufferizados.
