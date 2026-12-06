@@ -19,8 +19,14 @@ from .modules.utils.factories.utilsFactory import UtilsFactory
 from .modules.dsgTools.factories.processingQgisFactory import ProcessingQgisFactory
 from .modules.dsgTools.factories.toolFactory import ToolFactory
 from .modules.database.factories.databaseFactory import DatabaseFactory
+from .modules.spellchecker.factories.spellCheckerSingleton import SpellCheckerSingleton
+from .modules.spellchecker.widgets.spellCheckDock import SpellCheckDock
+from .modules.spellchecker.formHook import FormWatcher
+from .modules.spellchecker import logHandler as spellCheckLog
+from .modules.spellchecker import tableHook as spellCheckTable
 from .config import Config
 from qgis.utils import iface
+from qgis.PyQt.QtCore import Qt
 
 class Main:
 
@@ -111,9 +117,46 @@ class Main:
         )
         self.qgisCtrl.addActionToolBar(self.toggle_vertices)
         self.qgisCtrl.loadProcessingProvider(self.getPluginIconPath())
-        
-        
+        self.loadSpellChecker()
+
+    def getSpellCheckIconPath(self):
+        return os.path.join(
+            os.path.abspath(os.path.dirname(__file__)),
+            'icons',
+            'spellcheck.svg'
+        )
+
+    def loadSpellChecker(self):
+        # dicionário carregado em segundo plano, para o primeiro uso não travar a interface
+        spellCheckLog.install()
+        spellCheckTable.registerFunction()
+        SpellCheckerSingleton.preload()
+        self.spellCheckDock = SpellCheckDock(iface.mainWindow())
+        iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.spellCheckDock)
+        self.spellCheckDock.hide()
+        self.spellCheckAction = self.qgisCtrl.createAction(
+            "Verificador de nomes",
+            self.getSpellCheckIconPath(),
+            self.toggleSpellCheckDock
+        )
+        self.qgisCtrl.addActionToolBar(self.spellCheckAction)
+        self.spellCheckFormWatcher = FormWatcher(iface.mainWindow())
+        self.spellCheckFormWatcher.start()
+
+    def toggleSpellCheckDock(self, b=False):
+        self.spellCheckDock.setVisible(not self.spellCheckDock.isVisible())
+
+    def unloadSpellChecker(self):
+        self.spellCheckFormWatcher.stop()
+        self.spellCheckFormWatcher.deleteLater()
+        self.qgisCtrl.removeActionToolBar(self.spellCheckAction)
+        iface.removeDockWidget(self.spellCheckDock)
+        self.spellCheckDock.deleteLater()
+        spellCheckTable.unregisterFunction()
+        spellCheckLog.uninstall()
+
     def unload(self):
+        self.unloadSpellChecker()
         self.remoteProdToolsDockCtrl.unload()
         self.localProdToolsDockCtrl.unload()
         self.prodToolsSettingsCtrl.unload()

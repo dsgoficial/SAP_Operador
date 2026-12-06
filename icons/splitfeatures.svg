@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <title>Cortar feicoes</title>
+  <!-- feicao a ser cortada, em duas partes -->
+  <polyline points="2,18 7,12 10,13" fill="none" stroke="#1f6fb2" stroke-width="2.2"
+            stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="14,13 17,7 22,5" fill="none" stroke="#1f6fb2" stroke-width="2.2"
+            stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- linha de corte -->
+  <line x1="12" y1="3" x2="12" y2="21" stroke="#d22" stroke-width="1.6"
+        stroke-dasharray="3 2" stroke-linecap="round"/>
+  <circle cx="12" cy="3" r="1.6" fill="#d22"/>
+  <circle cx="12" cy="21" r="1.6" fill="#d22"/>
+</svg>

@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 3.31.1
+
+Correção de bug:
+- Abrir um projeto salvo de atividade não retoma mais a edição. Antes, o projeto reaberto autenticava com as credenciais gravadas e deixava editar sem armar o microcontrole (feição e tela), gerando produção sem telemetria. Agora o plugin limpa o projeto e exibe o aviso para fazer login no SAP_Operador e carregar as camadas da atividade.
+
 ## 3.31.0
 
 Melhorias:

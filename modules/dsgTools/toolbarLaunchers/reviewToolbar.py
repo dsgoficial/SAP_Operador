@@ -20,13 +20,26 @@ class ReviewToolBar:
             self.populateGridLayerWithOutputLayerFeatures(gridLayer, outputLayer)
         reviewToolBar = self.getTool()
         self.prepareFieldCombos(reviewToolBar, gridLayer)
-        reviewToolBar.setState(
-            layer=gridLayer,
-            rankFieldName=self.RANK_FIELD,
-            visitedFieldName=self.VISITED_FIELD,
-            zoomType=1,
-        )
+        # O setState do DSGTools termina clicando em "preparar", e esse clique valida os
+        # campos antes de a seleção de 'visited'/'rank' pegar na primeira carga, o que
+        # gerava o aviso "Invalid attribute filter! Select a boolean field.". O clique
+        # interno é bloqueado e refeito aqui, depois de garantir a seleção dos campos.
+        prepareButton = getattr(reviewToolBar, 'preparePushButton', None)
+        if prepareButton is not None:
+            prepareButton.blockSignals(True)
+        try:
+            reviewToolBar.setState(
+                layer=gridLayer,
+                rankFieldName=self.RANK_FIELD,
+                visitedFieldName=self.VISITED_FIELD,
+                zoomType=1,
+            )
+        finally:
+            if prepareButton is not None:
+                prepareButton.blockSignals(False)
         self.ensureFieldSelection(reviewToolBar)
+        if prepareButton is not None:
+            prepareButton.click()
         return reviewToolBar
 
     def prepareFieldCombos(self, reviewToolBar, gridLayer):

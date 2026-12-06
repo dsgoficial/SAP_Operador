@@ -161,6 +161,11 @@ class ProdToolsSettingsCtrl(ProdToolsCtrl):
                 'callback': lambda: self.qgis.activeTool('ConvergencePoint')
             },
             {
+                'name': 'Cortar feições',
+                'iconPath':os.path.join(iconRootPath, 'splitfeatures.svg'),
+                'callback': lambda: self.qgis.activeTool('SplitFeatures')
+            },
+            {
                 'name': 'Visualizador de combinações',
                 'iconPath':os.path.join(iconRootPath, 'combinationViewer.svg'),
                 'callback': lambda: self.combinationViewer.openDialog()
