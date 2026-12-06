@@ -397,6 +397,10 @@ class ProdToolsCtrl(QtCore.QObject):
         messageDlg = self.messageFactory.createMessage('ErrorMessageBox')
         messageDlg.show(parent, title, message)
 
+    def showWarningMessageBox(self, parent, title, message):
+        messageDlg = self.messageFactory.createMessage('WarningMessageBox')
+        messageDlg.show(parent, title, message)
+
     def zoomToFeature(self, layerId, layerSchema, layerName):
         self.qgis.zoomToFeature(layerId, layerSchema, layerName)
 

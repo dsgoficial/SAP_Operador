@@ -882,7 +882,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             if answer.get('atualizado'):
                 from SAP_Operador.modules.versionamento import painel
                 painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
-            show = self.showErrorMessageBox if answer.get('erro') else self.showInfoMessageBox
+            show = (self.showErrorMessageBox if answer.get('erro') else
+                    self.showWarningMessageBox if answer.get('aviso') else self.showInfoMessageBox)
             show(self.productionTools, 'Aviso', answer.get('mensagem') or 'Atualização pedida.')
         return False
 

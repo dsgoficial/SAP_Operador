@@ -4,6 +4,11 @@ from SAP_Operador.modules.sap.factories.dataModelFactory import DataModelFactory
 from SAP_Operador.modules.sap.factories.guiFactory import GUIFactory
 from SAP_Operador.modules.utils.factories.utilsFactory import UtilsFactory
 from SAP_Operador.modules.sap.api.sapHttp import VersioningConflict
+
+# A etapa do pull que passou de 25 s e segue no serviço (SAP, obra retomável 2,
+# 2026-12-06): o 409 sem `sessao_id` com este código não é falha. O SAP guardou
+# a tarefa, e o "Atualizar com o bloco" seguinte a confere.
+INTEGRACAO_EM_ANDAMENTO = 'integracao_em_andamento'
 from qgis.PyQt import QtCore, uic, QtWidgets
 
 class RemoteSapCtrl(SapCtrl):
@@ -208,7 +213,9 @@ class RemoteSapCtrl(SapCtrl):
         """"Atualizar com o bloco": o pull do bloco (ou do lote, na integração) no clone
         da atividade, pela rota do SAP (`POST /api/versionamento/atividade/:id/atualizar`).
         O 409 com sessão abre a tela de conflitos; "Atualizar de novo" repete o pedido, e o
-        SAP retoma a sessão resolvida. Devolve {'atualizado', 'mensagem', 'erro'}."""
+        SAP retoma a sessão resolvida. O 409 `integracao_em_andamento` (a etapa segue no
+        serviço, ou a finalização da atividade está em andamento) é aviso: a frase do SAP,
+        com `erro` False e `aviso` True. Devolve {'atualizado', 'mensagem', 'erro', 'aviso'}."""
         url = '{0}/versionamento/atividade/{1}/atualizar'.format(self.sapApi.getServer(), self.activityDataModel.getId())
         while True:
             try:
@@ -222,6 +229,8 @@ class RemoteSapCtrl(SapCtrl):
                                 'Use "Conflitos pendentes" para voltar a eles.'
                 }
             except Exception as error:
+                if getattr(error, 'codigo', None) == INTEGRACAO_EM_ANDAMENTO:
+                    return {'atualizado': False, 'erro': False, 'aviso': True, 'mensagem': str(error)}
                 return {'atualizado': False, 'erro': True, 'mensagem': 'O clone não foi atualizado: {0}'.format(error)}
             try:
                 dados = (response.json() or {}).get('dados') or {}

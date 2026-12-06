@@ -1304,7 +1304,7 @@ class VersioningPanel(QDialog):
     `conflicts` e `pull` são funções do controlador (o SAP é chamado por ele,
     não por este arquivo): `conflicts()` reabre a sessão com conflito pendente
     e `pull()` pede ao SAP o "Atualizar com o bloco"; cada uma devolve
-    {'atualizado': bool, 'mensagem': str, 'erro': bool}.
+    {'atualizado': bool, 'mensagem': str, 'erro': bool, 'aviso': bool opcional}.
 
     `divergence()` (opcional) lê do SAP quantas feições o bloco mudou na área da
     atividade desde a última atualização do clone: o aviso aparece ao abrir o
@@ -1403,8 +1403,11 @@ class VersioningPanel(QDialog):
         except Exception as error:
             self.message(model_rules.refusal_text(error.violations,'\n') if getattr(error,'violations',None) else refusal_message(error),True)
 
-    def message(self,text,error=False):
-        self.notice.setText(text); self.notice.setStyleSheet('color: #a23434;' if error else 'color: #176e69;')
+    def message(self,text,error=False,warning=False):
+        # Erro em vermelho; aviso (o que segue no servidor, como o 409
+        # `integracao_em_andamento`) no âmbar do aviso de divergência; o resto em verde.
+        self.notice.setText(text)
+        self.notice.setStyleSheet('color: #a23434;' if error else 'color: #8a5a00;' if warning else 'color: #176e69;')
 
     def active(self):
         return self.iface.activeLayer() if self.iface is not None else None
@@ -1481,7 +1484,7 @@ class VersioningPanel(QDialog):
         answer=answer if isinstance(answer,dict) else {}
         if answer.get('atualizado'):
             reload_layers(layers if layers is not None else repo_layers(self.serviceBase,self.repo))
-        if answer.get('mensagem'): self.message(answer['mensagem'],bool(answer.get('erro')))
+        if answer.get('mensagem'): self.message(answer['mensagem'],bool(answer.get('erro')),bool(answer.get('aviso')))
         return answer
 
 
