@@ -1,9 +1,33 @@
 # CHANGELOG
 
-## 3.31.1
+## 3.31.5
+
+Código que estava só na pasta de rede, trazido para o git:
+- A pasta do repositório de plugins do SAP 2.3.5 servia aos operadores, como 3.31.1, uma cópia de trabalho de 26/10/2026 que não era nenhum commit do GitHub. O que ela tinha e o git não tinha volta para a qgis4 e segue na produção: o "Verificador de nomes" (revisão ortográfica em lote do atributo `nome`, com sugestões, palavras ignoradas na sessão, filtro de contexto para siglas e nomes próprios, e a marcação no formulário e na tabela de atributos), a ferramenta "Cortar feições" (divide feições sem copiar as colunas únicas com default no banco, o que evita a varredura de unicidade do corte nativo do QGIS) e a integração com o FME, que a 3.31.1 do git tinha removido e a produção nunca deixou de ter.
+- Ficam também as correções da qgis4 posteriores à cópia: a 3.31.2, a 3.31.3 e o verificador da moldura da 3.31.4 (UT noutro EPSG não apaga mais as feições do operador).
+
+## 3.31.4
+
+Correção de bug:
+- Verificador da moldura: com a unidade de trabalho num EPSG diferente do da camada, o plugin apagava TODA feição adquirida, com "A aquisição da camada ... está fora da moldura!", e desfazia toda geometria editada. O SAP manda a UT no EPSG dela (`SRID=31982;...`, por exemplo); o plugin cortava o `SRID=` e comparava as coordenadas da UT com a feição no SRC da camada (em geral 4674) sem transformar, e nada intersectava. Agora o verificador recebe a moldura com o EPSG e a leva ao SRC da camada ativa antes de comparar, na aquisição e na edição de geometria, no modo remoto e no local. Moldura sem EPSG, EPSG inválido ou transformação que falha desligam a verificação com o motivo no log (aba "SAP Operador"), sem apagar nada do operador. Mesmo conserto da 4.5.0 do SAP 3.0.
+
+## 3.31.3
+
+Correção de bug:
+- Revisão por grade (DSGTools): ao carregar a camada de grade, o clique interno em "preparar" validava os campos antes de a seleção de 'visited' e 'rank' pegar, gerando o aviso "Invalid attribute filter! Select a boolean field.". O clique interno agora é bloqueado e refeito depois de garantir a seleção dos campos.
+
+Melhorias:
+- Colunas ocultas: o registro passa a usar a aba "SAP Operador" do painel de mensagens do QGIS, e colunas ocultas que não existem na camada deixam de gerar mensagem.
+
+## 3.31.2
 
 Correção de bug:
 - Abrir um projeto salvo de atividade não retoma mais a edição. Antes, o projeto reaberto autenticava com as credenciais gravadas e deixava editar sem armar o microcontrole (feição e tela), gerando produção sem telemetria. Agora o plugin limpa o projeto e exibe o aviso para fazer login no SAP_Operador e carregar as camadas da atividade.
+
+## 3.31.1
+
+Melhorias:
+- Remoção da integração com o FME. O DSGTools 5.3.5 retirou o algoritmo "Run Remote FME Workspace" (dsgtools:runremotefme), que o plugin chamava para rotinas do tipo FME, e o FME saiu de uso na produção. O plugin deixa de consultar o servidor FME ao montar a lista de rotinas da atividade; com o servidor FME fora de alcance, essa consulta levantava erro de conexão. Atividades que ainda trazem configuração de FME no SAP seguem funcionando, só sem essas rotinas na lista.
 
 ## 3.31.0
 

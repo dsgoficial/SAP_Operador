@@ -312,7 +312,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
         self.prodToolsSettings.initSaveTimer()
 
-        self.validateUserOperations.setWorkspaceWkt( self.sapActivity.getFrameWkt() )
+        # A moldura em EWKT, com o EPSG da unidade de trabalho: o verificador a
+        # leva ao SRC da camada antes de comparar (3.31.4).
+        self.validateUserOperations.setWorkspaceWkt( self.sapActivity.getWorkUnitGeometry() )
         self.validateUserOperations.setTraceableLayerIds( loadedLayerIds )
         self.validateUserOperations.start()
         self.canvasMonitoring.start()
@@ -460,7 +462,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
         self.prodToolsSettings.initSaveTimer()
 
-        self.validateUserOperations.setWorkspaceWkt( self.sapActivity.getFrameWkt() )
+        # A moldura em EWKT, com o EPSG da unidade de trabalho: o verificador a
+        # leva ao SRC da camada antes de comparar (3.31.4).
+        self.validateUserOperations.setWorkspaceWkt( self.sapActivity.getWorkUnitGeometry() )
         self.validateUserOperations.setTraceableLayerIds( loadedLayerIds )
         self.validateUserOperations.start()
         self.canvasMonitoring.start()
