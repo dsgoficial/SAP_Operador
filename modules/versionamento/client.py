@@ -31,7 +31,8 @@ REQUEST_REUSED='request_reused'
 # o repasse do SAP lê até 64 MiB de uma resposta nomeada.
 RESPONSE_BYTES=64*1024*1024
 # Tempo limite do cliente (D7, decisão do chefe da DGEO, 2026-12-05). O POST
-# grava (salvamento, desfazer, divisão, fusão, resolução de conflito) numa
+# grava (salvamento, cada parte do salvamento em partes, desfazer, divisão,
+# fusão, resolução de conflito) numa
 # transação interativa do serviço com 5 s de trava e 30 s POR INSTRUÇÃO
 # (controle_acervo versionamento/backend/storage-pg-conn/src/tx.rs,
 # INTERACTIVE_STATEMENT_TIMEOUT), e o repasse do SAP não põe teto: com 30 s no

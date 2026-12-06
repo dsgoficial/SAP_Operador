@@ -419,6 +419,19 @@ def tempo_limite(c):
             erro=str(error)
         gasto=time.monotonic()-t0
         c.check('D7: a leitura continua desistindo em 30 s',erro is not None and 25<=gasto<demora,(erro,round(gasto,1)))
+        # Todo POST ao serviço do provedor e do painel (o salvamento inteiro, cada
+        # parte do salvamento em partes, o desfazer, a divisão, a fusão e a
+        # resolução) passa pelo request_text SEM tempo próprio, e herda os 120 s.
+        import inspect
+        from SAP_Operador.modules.versionamento import painel,provider
+        chamadas=[]
+        for modulo in (provider,painel):
+            chamadas+=[(modulo.__name__.rsplit('.',1)[-1],linha.strip()) for linha in inspect.getsource(modulo).splitlines()
+                       if ".request" in linha and "'POST'" in linha]
+        com_tempo=[x for x in chamadas if 'timeout' in x[1]]
+        c.log['d7_posts']=chamadas
+        c.check('D7: os POST do provedor (inclusive as partes) e do painel não fixam tempo próprio',
+                len(chamadas)>=5 and not com_tempo,(len(chamadas),com_tempo))
     finally:
         server.shutdown(); server.server_close()
 
