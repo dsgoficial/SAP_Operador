@@ -19,6 +19,7 @@ from .modules.dsgTools.factories.processingQgisFactory import ProcessingQgisFact
 from .modules.dsgTools.factories.toolFactory import ToolFactory
 from .config import Config
 from .modules import versionamento
+from .modules.utils import longPath
 from qgis.utils import iface
 
 class Main:
@@ -56,6 +57,9 @@ class Main:
         )
         self.toggle_buffer_pressed = False
         self.toggle_vertices_pressed = False
+        # Pastas do perfil ou de plugins acima de 200 caracteres (aviso de 4.5.0).
+        self.longPaths = []
+        self.longPathsShown = False
     
     def getPluginIconPath(self):
         return os.path.join(
@@ -84,6 +88,10 @@ class Main:
         )
 
     def initGui(self):
+        # Caminho longo (decisão do chefe da DGEO, 2026-12-05): o DsgTools quebra
+        # no qgis-bin.exe com a pasta do perfil ou de plugins funda; o aviso sai
+        # ao abrir o QGIS, na barra de mensagens e no log, e de novo no "Entrar".
+        self.longPaths = longPath.warnLongPaths(iface)
         self.qgisCtrl.load()
         # Provedor dsgversioning (tipo 4, base versionada), registrado uma vez.
         versionamento.registrar(iface)
@@ -121,6 +129,15 @@ class Main:
         self.qgisCtrl.unload()
         
     def startPlugin(self, b):
+        if self.longPaths and not self.longPathsShown:
+            self.longPathsShown = True
+            from qgis.PyQt.QtWidgets import QMessageBox
+            QMessageBox.warning(
+                self.qgisCtrl.getMainWindow(),
+                'SAP Operador: caminho longo',
+                longPath.warningText(self.longPaths),
+                QMessageBox.StandardButton.Ok
+            )
         self.loginCtrl.showView()
          
     def toggleBuffer(self):

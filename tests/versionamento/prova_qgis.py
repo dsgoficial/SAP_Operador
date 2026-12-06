@@ -69,6 +69,10 @@ Cenários:
   `validacao_bloqueia`, `aplicar_filtrados`, `revisado_persistente`,
   `divergencia_e_previa`, `presenca`, `somente_leitura` e `recibo`. Cada um
   diz no cabeçalho como reprova o código anterior.
+- Pendências decididas pelo chefe em 2026-12-05, em `prova_pendencias.py` (o
+  mesmo comando, com o nome do cenário): `fila_vazia` (D8),
+  `estatistica_regras` (D10), `finalizar_sem_salvar`, `microcontrole_fila`
+  (J14/D9), `tempo_limite` (D7) e `caminho_longo`.
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
@@ -239,6 +243,12 @@ def main():
     check('login',ctrl.authUser(servidor_falso.USER,'senha-de-teste',url))
     import prova_conflitos
     import prova_teto
+    import prova_pendencias
+    if SCENARIO in prova_pendencias.SCENARIOS:
+        # Pendências decididas pelo chefe em 2026-12-05 (D7, D8, D10, J14/D9, caminho longo, Finalizar): prova_pendencias.py.
+        prova_pendencias.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,
+                                                     qgisApi=qgisApi,servidor_falso=servidor_falso,url=url))
+        return
     if SCENARIO in prova_teto.SCENARIOS:
         # Teto de uma geometria (2026-12-05): os limites do serviço novo antes de abrir a atividade.
         prova_teto.preparar(SCENARIO,estado,servidor_falso)

@@ -10,6 +10,21 @@ from qgis.PyQt import sip
 from SAP_Operador.modules.versionamento import camadas
 from SAP_Operador.modules.versionamento.regras import aplicarRegrasDeFormatacao
 
+# Código do SAP para "sem atividades disponíveis para iniciar" (D8).
+FILA_VAZIA = 'fila_vazia'
+
+# Estatística de Regras que ainda não rodou (D10, 4.5.0): o Finalizar fica
+# barrado até ela rodar e dar zero (regra de 02SET25). Antes o estado era o
+# número mágico 1, e a mensagem dizia "não possuir erros" a quem nunca a rodou.
+RULE_STATISTICS_NOT_RUN = None
+RULE_STATISTICS_NOT_RUN_TEXT = (
+    'Rode a rotina de Estatística de Regras antes de finalizar: ela ainda não rodou nesta atividade.'
+)
+RULE_VIOLATIONS_TEXT = (
+    'A atividade somente pode ser finalizada quando a rotina de Estatística de Regras não possuir erros: '
+    'há {0} violação(ões) de regra.'
+)
+
 
 class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
@@ -42,8 +57,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         # se abre só para ver. None no fluxo do próprio operador.
         self.externalSession = None
 
-        # Inicializa com o total de violação de regras em 1.
-        self.total_rule_violations = 1
+        # A Estatística de Regras ainda não rodou: o Finalizar fica barrado (D10).
+        self.total_rule_violations = RULE_STATISTICS_NOT_RUN
 
     def authUser(self, username, password, server):
         self.sap.setServer(server)
@@ -80,7 +95,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             self.qgis.addDockWidget(self.productionTools, side='left')
         except Exception as e:
             error_message = str(e)
-            if "Sem atividades disponíveis para iniciar" in error_message:
+            # Fila vazia (D8, 4.5.0): o SAP responde 400 com `success` true e
+            # `codigo: 'fila_vazia'`; a decisão é pelo código, nunca pela frase.
+            if getattr(e, 'codigo', None) == FILA_VAZIA:
                 QMessageBox.information(
                     self.qgis.getMainWindow(),
                     "Informação",
@@ -289,12 +306,13 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                 'Rode todos os processos de validação do DSGTools e corrija as flags antes de finalizar!'
             )
             return
-        # Verifica se a rotina de Estatística de Regras possui erros e (02SET25) confere se não é a etapa de revisão:
-        if (hasattr(self, 'total_rule_violations') and self.total_rule_violations > 0) and self.sapActivity.getStepTypeId() != 2:
+        # Verifica se a rotina de Estatística de Regras rodou e não possui erros e (02SET25) confere se não é a etapa de revisão:
+        ruleRefusal = self.ruleStatisticsRefusal()
+        if ruleRefusal and self.sapActivity.getStepTypeId() != 2:
             self.showInfoMessageBox(
                 self.productionTools,
                 'Aviso',
-                'A atividade somente pode ser finalizada quando a rotina de Estatística de Regras não possuir erros.'
+                ruleRefusal
             )
             return
 
@@ -546,6 +564,17 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             oldGroup.removeChildNode(rasterNode)
         rootNode.removeChildNode(oldGroup)
         utils.iface.mapCanvas().freeze(False)
+
+    def ruleStatisticsRefusal(self):
+        """O motivo de a Estatística de Regras barrar o Finalizar, ou None: não
+        rodou nesta atividade (RULE_STATISTICS_NOT_RUN) ou achou violações (D10)."""
+        if not hasattr(self, 'total_rule_violations'):
+            return None
+        if self.total_rule_violations is RULE_STATISTICS_NOT_RUN:
+            return RULE_STATISTICS_NOT_RUN_TEXT
+        if self.total_rule_violations > 0:
+            return RULE_VIOLATIONS_TEXT.format(self.total_rule_violations)
+        return None
 
     def runRuleStatistics(self, routineData):
         result = super().runRuleStatistics(routineData)

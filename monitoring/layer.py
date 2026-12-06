@@ -2,7 +2,7 @@ from qgis.core import QgsVectorLayer, QgsWkbTypes, QgsFeatureRequest, QgsDistanc
 from qgis.PyQt import sip
 
 from SAP_Operador.timers.timer import Timer
-from SAP_Operador.monitoring.buffer import MonitoringBuffer
+from SAP_Operador.monitoring.buffer import MonitoringBuffer, isServerRefusal, logDiscard
 from SAP_Operador.modules.versionamento.camadas import tabelaDaCamada
 
 BUFFER_KEY = 'productiontools:monitoring:feicao:buffer'
@@ -203,8 +203,13 @@ class Layer:
             self._send(payload)
             self.reset_counters()
             self.buffer.flush(self._send)
-        except Exception:
-            self.buffer.add(payload)
+        except Exception as error:
+            # Recusa do SAP a este payload: sai com log, sem entrar na fila
+            # (J14/D9); falta de rede: vai para a fila.
+            if isServerRefusal(error):
+                logDiscard(payload, error)
+            else:
+                self.buffer.add(payload)
             self.reset_counters()
 
     def disconnect_all_signals(self):
