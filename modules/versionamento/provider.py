@@ -73,7 +73,11 @@ The service must declare the capabilities of compat.REQUIRED_CAPABILITIES;
 a layer of a service that lacks one does not open, and says which.
 
 Undo (D026, `undo_last_save`): POST /undo undoes the last save of a live
-clone; the cache is read again afterwards.
+clone; the cache is read again afterwards. The undo names the save it undoes
+(`revision`, capability `undo_target`, `undo_save`), and the save named by an
+undo left without answer is kept on disk and sent again by the next undo: if
+the first one landed, the service answers its receipt (`replayed`) instead of
+undoing the save before.
 
 Repository model (`repository_model`, model.py). When the repository carries
 a model, the fields of the layer take from it the labels of the codes the
@@ -462,6 +466,73 @@ def drop_pending(service,repo,request_id):
     try: _pending_path(service,repo,request_id).unlink()
     except OSError: pass
     shutil.rmtree(_pending_parts_dir(service,repo,request_id),ignore_errors=True)
+
+
+# Desfazer sem resposta (J5b, decisão do chefe de 2026-12-05) -----------------------
+# O desfazer NOMEIA o salvamento que desfaz (`revision`, capability `undo_target`):
+# o alvo é o `undoable` de GET /saves, gravado no perfil do QGIS antes do envio.
+# Qualquer resposta do serviço o apaga; só a falta dela o deixa, e o próximo
+# desfazer (do painel ou do provedor, nesta ou noutra sessão do QGIS) leva o MESMO
+# alvo: se o primeiro chegou, o serviço responde o recibo dele (`replayed`) e não
+# desfaz o salvamento anterior. Antes, a repetição relia a geração e desfazia
+# outro salvamento. Um salvamento novo aceito apaga o alvo guardado: o próximo
+# desfazer é o do que acabou de ser salvo.
+UNDO_CAPABILITY='undo_target'
+
+
+def _pending_undo_path(service,repo):
+    # Fora do padrão `<tag>-*.json` dos salvamentos sem resposta.
+    return pending_directory()/(_repo_tag(service,repo)+'.desfazer.json')
+
+
+def pending_undo(service,repo):
+    """O salvamento que um desfazer sem resposta de `repo` nomeou, ou None."""
+    try: record=json.loads(_pending_undo_path(service,repo).read_text(encoding='utf-8'))
+    except (OSError,ValueError): return None
+    if isinstance(record,dict) and str(record.get('repo'))==str(repo) and record.get('revision'):
+        return str(record['revision'])
+    return None
+
+
+def write_pending_undo(service,repo,revision):
+    path=_pending_undo_path(service,repo)
+    try:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        temporary=path.with_suffix('.tmp')
+        temporary.write_text(json.dumps({'versao':1,'repo':str(repo),'revision':str(revision),'epoch':time.time()},
+                                        ensure_ascii=False),encoding='utf-8')
+        os.replace(temporary,path)
+        return True
+    except OSError as error:
+        QgsMessageLog.logMessage('Registro do desfazer em andamento não gravado: '+str(error),LOG_TAG,Qgis.MessageLevel.Warning)
+        return False
+
+
+def drop_pending_undo(service,repo):
+    try: _pending_undo_path(service,repo).unlink()
+    except OSError: pass
+
+
+def undo_save(client,service,repo,body):
+    """POST /repos/{repo}/undo nomeando o salvamento a desfazer: o de um desfazer
+    que ficou sem resposta, senão o `undoable` de GET /saves. Devolve a resposta do
+    serviço (com `replayed` quando o desfazer daquele salvamento já tinha chegado).
+    Sem salvamento a desfazer, vai sem nome e o serviço diz por quê."""
+    path='/repos/'+str(repo)
+    target=pending_undo(service,repo)
+    if target is None:
+        target=(client.request(path+'/saves') or {}).get('undoable')
+    if target:
+        body=dict(body,revision=str(target))
+        write_pending_undo(service,repo,target)
+    try:
+        result=client.request(path+'/undo',body,'POST')
+    except ServiceError as error:
+        # Resposta do serviço (desfez, recusou) encerra o alvo; só a falta dela o guarda.
+        if getattr(error,'status',0): drop_pending_undo(service,repo)
+        raise
+    drop_pending_undo(service,repo)
+    return result
 
 
 def pending_records(service,repo):
@@ -2063,6 +2134,9 @@ class DsgVersioningProvider(QgsVectorDataProvider):
 
     def _after_save(self,connection,record,before,planned,expected,result,inserts,updates,deletes):
         """What a written save changes here: the generation, the save record, the cache."""
+        # Um salvamento novo (inteiro ou em partes): o próximo desfazer é o dele,
+        # e não o de um desfazer sem resposta (undo_save).
+        drop_pending_undo(self._parts['service'],self._parts['repo'])
         for dsg_id in [f['id'] for f in updates]+list(deletes): self._edit_bases.pop(str(dsg_id),None)
         generation=int(result['generation'])
         repository_state(self._parts['service'],self._parts['repo']).record(expected,generation,self._parts['dataset'],self._writer)
@@ -2210,12 +2284,14 @@ class DsgVersioningProvider(QgsVectorDataProvider):
         the merge or when there is nothing to undo; its message is raised as
         ServiceError. The cache is read again afterwards, so this layer shows
         the restored states. Other layers of the same activity see a foreign
-        change and read again at their next access or save."""
+        change and read again at their next access or save. The undo names
+        the save it undoes (`undo_save`): repeated after a lost answer, it
+        gets the first one's receipt (`replayed`)."""
         if self._read_only: raise ValueError(READ_ONLY_REFUSAL)
         connection=self._connection()
         body={'expected_generation':self._effective_generation()}
         if connection.actor(): body['actor']=connection.actor()
-        result=connection.client.request(self._path('/undo'),body,'POST')
+        result=undo_save(connection.client,self._parts['service'],self._parts['repo'],body)
         self.reload_from_service()
         return result
 

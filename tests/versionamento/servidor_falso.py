@@ -9,6 +9,13 @@ SAP `atividade/:id/previa_conflitos`, `divergencia`, `sessao/decisoes`,
 (rota ausente: 404, como o servidor anterior); e o recibo do salvamento
 `GET /repos/{repo}/saves/{request_id}` com a capability `save_receipt_read`.
 
+O desfazer nomeado (decisão do chefe de 2026-12-05, capability `undo_target`),
+como `save.rs`: `GET /saves` traz `undoable`, a revisão do último salvamento; o
+`POST /undo` com `revision` já desfeita responde o recibo do primeiro
+(`replayed`, nada desfeito de novo), e com outra que não a última, 409
+`undo_target_moved`. `perder_resposta_desfazer` faz o próximo desfazer ser
+gravado e a conexão cair sem resposta (o QGIS vê o servidor inacessível).
+
 Teto de uma geometria (decisão do chefe de 2026-12-05), ligado por cenário:
 `limites` e `capacidades_extra` entram no `/info`; `orcamento_pagina` monta as
 páginas como o serviço (a feição acima do orçamento vai sozinha); o salvamento
@@ -50,7 +57,7 @@ from urllib.parse import parse_qs,urlsplit
 MEDIA_TYPE='application/vnd.dsg.features.v1'
 TYPES={'Point':1,'LineString':2,'Polygon':3,'MultiPoint':4,'MultiLineString':5,'MultiPolygon':6}
 REQUIRED=['batch_write','children','discard','extent','features_bbox','features_ids','merge_closes_clone',
-          'save_request_id','shallow_clone','undo_last_save','uuid_identity','error_codes']
+          'save_request_id','shallow_clone','undo_last_save','undo_target','uuid_identity','error_codes']
 SERVICE='/api/versionamento/servico'
 USER='operador.teste'
 
@@ -201,6 +208,8 @@ class Estado:
             'aux_grid_revisao_a':{},
         }
         self.saves=[]; self.history=[]; self.lineage={}
+        # O desfazer nomeado: a resposta de cada desfazer feito, pela revisão desfeita.
+        self.desfeitos={}; self.perder_resposta_desfazer=False; self.desfazeres=[]
         base={'id':self.f1,'properties':{'nome':'Lago A','tipo_massa_dagua':1,'subfase_id':7},'geometry':square(-51.0,-30.0)}
         self.items=[{'dataset':'cobter_massa_dagua_a','feature_id':self.f1,'status':'conflict',
                      'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],'base':base,
@@ -386,16 +395,24 @@ class Estado:
         for identity in body.get('deletes') or []:
             before[identity]=self.features[dataset].pop(identity,None)
         self.generation+=1
-        self.saves.append({'dataset':dataset,'before':before})
+        revision=uuid.uuid4().hex
+        self.saves.append({'dataset':dataset,'before':before,'revision':revision})
         for identity,state in before.items():
             self.history.append({'seq':len(self.history)+1,'dataset':dataset,'feature_id':identity,'actor':USER,
                                  'occurred_at':'2026-10-13T12:00:00Z','before':state,'after':self.features[dataset].get(identity),
                                  'operation':'insert' if state is None else 'delete' if identity not in self.features[dataset] else 'update'})
-        return 200,{'generation':self.generation,'revision':uuid.uuid4().hex}
+        return 200,{'generation':self.generation,'revision':revision}
 
     def undo(self,body):
+        self.desfazeres.append(copy.deepcopy(body))
+        target=body.get('revision')
+        if target in self.desfeitos:
+            return 200,dict(self.desfeitos[target],generation=self.generation,replayed=True)
         if body.get('expected_generation')!=self.generation:
             return 409,{'error':'Geração vencida.','code':'stale_generation'}
+        if target is not None and (not self.saves or self.saves[-1]['revision']!=target):
+            return 409,{'error':'Desfazer recusado; nada foi desfeito: o salvamento '+str(target)+' não é mais o último '
+                        'salvamento a desfazer deste clone, e não foi desfeito.','code':'undo_target_moved'}
         if not self.saves: return 409,{'error':'Nada a desfazer.','code':'nothing_to_undo'}
         last=self.saves.pop()
         for identity,state in last['before'].items():
@@ -407,7 +424,10 @@ class Estado:
                                  'occurred_at':'2026-10-13T12:05:00Z','before':current,'after':state,
                                  'operation':'delete' if state is None else 'insert' if current is None else 'update'})
         self.generation+=1
-        return 200,{'generation':self.generation,'features':len(last['before'])}
+        answer={'generation':self.generation,'features':len(last['before']),'undone':last['revision'],
+                'revision':uuid.uuid4().hex,'lineage_cancelled':[]}
+        self.desfeitos[last['revision']]=answer
+        return 200,answer
 
     def lineage_op(self,operation,body):
         # Como o serviço real (service/src/lineage_ops.rs, `reason`): o motivo
@@ -440,7 +460,7 @@ class Estado:
             for old in body['ids']: self.lineage[old]={'operation':'fuse','successors':[identity],'reason':body.get('reason','')}
             answer={'result':identity}
         self.generation+=1
-        self.saves.append({'dataset':dataset,'before':before})
+        self.saves.append({'dataset':dataset,'before':before,'revision':uuid.uuid4().hex})
         return 200,dict(answer,generation=self.generation)
 
 
@@ -613,14 +633,22 @@ class Handler(BaseHTTPRequestHandler):
             # O último salvamento do clone (save.rs `saves`): as identidades que tocou.
             last=estado.saves[-1] if estado.saves else None
             undo=None if last is None else {'listed':[{'dataset':last['dataset'],'id':i} for i in last['before']],
-                                            'features':len(last['before']),'kind':'save'}
-            return self._send(200,{'undo':undo,'generation':estado.generation})
+                                            'features':len(last['before']),'kind':'save','revision':last['revision']}
+            return self._send(200,{'undo':undo,'undoable':None if last is None else last['revision'],
+                                   'generation':estado.generation})
         if key==('GET','sessions') and len(rest)==1:
             # As sessões cujo destino é este repositório (sync_ops.rs `sessions`).
             rows=[{'id':estado.sessao,'mode':'pull' if repo==estado.atividade else 'push','state':'prepared',
                    'target_id':repo}] if repo==estado.sessao_repo else []
             return self._send(200,{'sessions':rows,'next':None})
-        if key==('POST','undo'): return self._send(*estado.undo(body))
+        if key==('POST','undo'):
+            status,answer=estado.undo(body)
+            if estado.perder_resposta_desfazer:
+                # Gravado, e a resposta se perde: a conexão cai sem nada.
+                estado.perder_resposta_desfazer=False
+                self.close_connection=True
+                return None
+            return self._send(status,answer)
         if key==('GET','history'):
             events=[e for e in estado.history if e['dataset']==q.get('dataset') and (not q.get('id') or e['feature_id']==q['id'])]
             return self._send(200,{'events':events,'next':None})

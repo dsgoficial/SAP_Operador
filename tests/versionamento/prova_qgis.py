@@ -62,6 +62,12 @@ Cenários:
   frase própria do 409 `request_reused`, o desfazer com marcas de revisão
   pendentes na grade (não bloqueiam e ficam no buffer) e a senha fora do
   projeto (D6).
+- `desfazer` (4.5.0, decisão do chefe de 2026-12-05, janela J5b): o desfazer
+  cuja resposta se perde e o operador repete, pelo painel, pelo botão e pelo
+  provedor. O desfazer nomeia o salvamento (`revision`), o alvo sem resposta
+  fica no perfil e a repetição recebe o recibo do primeiro (`replayed`) em vez
+  de desfazer o salvamento anterior; o alvo que não é mais o último é recusado
+  com `undo_target_moved` e nada se desfaz; um salvamento novo apaga o alvo.
 - Ferramenta de conflito (obra F1 a F4, dezembro de 2026) e o recibo do
   salvamento, em `prova_conflitos.py` (o mesmo comando, com o nome do cenário):
   `arvore_e_teclado`, `justificativa_ao_descartar`, `mudar_decisao`,
@@ -271,11 +277,11 @@ def main():
         prova_conflitos.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,layers=layers,iface=iface,project=project,
                                                     qgisApi=qgisApi,servidor_falso=servidor_falso))
         return
-    if SCENARIO in ('conflitos','salvamento'):
+    if SCENARIO in ('conflitos','salvamento','desfazer'):
         ctrl.sapActivity=sap.getActivity()
         ctrl.loadActivityLayers()
         layers={layer.name():layer for layer in project.mapLayers().values() if isinstance(layer,QgsVectorLayer) and layer.name()!='moldura'}
-        (conflitos if SCENARIO=='conflitos' else salvamento)(ctrl,sap,estado,layers,iface,project,qgisApi)
+        {'conflitos':conflitos,'salvamento':salvamento,'desfazer':desfazer}[SCENARIO](ctrl,sap,estado,layers,iface,project,qgisApi)
         return
     if SCENARIO=='recusa':
         recusa(ctrl,sap,estado,project,qgisApi)
@@ -1546,6 +1552,117 @@ def salvamento(ctrl,sap,estado,layers,iface,project,qgisApi):
     check('D6: projeto reaberto pede a senha de novo e tira a variável antiga',
           len(pedidas)==1 and not senha_no_projeto() and len([p for p in estado.pedidos if p['path']=='/api/login'])==logins+1 and
           ctrl.getRememberedPassword()=='senha-de-teste',(pedidas,senha_no_projeto()))
+
+
+def desfazer(ctrl,sap,estado,layers,iface,project,qgisApi):
+    """O desfazer cuja resposta se perde (J5b, decisão do chefe de 2026-12-05).
+
+    O servidor falso desfaz e derruba a conexão sem responder
+    (`perder_resposta_desfazer`): o QGIS vê o servidor inacessível, e o operador
+    clica de novo. O desfazer leva o salvamento que nomeia (`revision`, o
+    `undoable` de GET /saves); o alvo do desfazer sem resposta fica no perfil do
+    QGIS e é o que a repetição leva, e o serviço responde o recibo do primeiro
+    (`replayed`) sem desfazer nada de novo.
+
+    Como reprova o código anterior: a repetição relia a geração e mandava o
+    desfazer sem nome, e o serviço desfazia o salvamento ANTERIOR (o nome da
+    feição voltava dois salvamentos); nenhum alvo ficava no perfil, a mensagem
+    do painel dizia "Salvamento desfeito" e nada recusava o alvo que mudou."""
+    import tempfile
+    from pathlib import Path
+    from qgis.PyQt import QtWidgets
+    from SAP_Operador.modules.versionamento import painel, provider as versioning
+    from SAP_Operador.modules.versionamento.client import ServiceError
+    pasta=Path(tempfile.mkdtemp(prefix='sap-pendentes-')); versioning.PENDING_DIRECTORY=pasta
+    serviceBase=ctrl.getVersioningServiceBase()
+    connection=painel.connection_for(serviceBase); client=connection.client
+    check('o serviço declara undo_target','undo_target' in connection.capabilities())
+    repo=estado.atividade
+    cobter=layers['cobter_massa_dagua_a']; nome=cobter.fields().indexFromName('nome')
+
+    def nome_no_servidor(): return estado.features['cobter_massa_dagua_a'][estado.f2]['properties']['nome']
+    def nome_na_camada(): return next(f['nome'] for f in cobter.getFeatures() if f['dsg_id']==estado.f2)
+    def alvos(): return sorted(pasta.glob('*.desfazer.json'))
+    def alvo(): return json.loads(alvos()[0].read_text(encoding='utf-8')).get('revision') if len(alvos())==1 else None
+
+    def salvar(valor):
+        target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f2)
+        cobter.startEditing(); cobter.changeAttributeValue(target.id(),nome,valor)
+        check('salvo: '+valor,cobter.commitChanges(True),cobter.commitErrors())
+        return estado.saves[-1]['revision']
+
+    def perdido(acao):
+        estado.perder_resposta_desfazer=True
+        try:
+            acao(); return None
+        except ServiceError as error:
+            return error
+        finally:
+            estado.perder_resposta_desfazer=False
+
+    antes=nome_no_servidor(); base=len(estado.saves)
+    s1=salvar('Lago B um'); s2=salvar('Lago B dois')
+
+    # Pelo painel: a resposta se perde, e o operador repete --------------------------------
+    n=len(estado.desfazeres)
+    erro=perdido(lambda:painel.undo_last_save(client,serviceBase,repo))
+    check('desfazer sem resposta: o servidor desfez s2 e o QGIS viu o servidor inacessível',
+          erro is not None and not erro.status and nome_no_servidor()=='Lago B um' and s2 in estado.desfeitos,
+          (str(erro),getattr(erro,'status',None),nome_no_servidor()))
+    check('o desfazer nomeou s2',estado.desfazeres[n].get('revision')==s2,estado.desfazeres[n:])
+    check('o alvo do desfazer sem resposta fica no perfil do QGIS',alvo()==s2,[p.name for p in alvos()])
+    n=len(estado.desfazeres)
+    result=painel.undo_last_save(client,serviceBase,repo)
+    check('a repetição leva o MESMO salvamento',[d.get('revision') for d in estado.desfazeres[n:]]==[s2],estado.desfazeres[n:])
+    check('a repetição recebe o recibo do primeiro e NÃO desfaz s1',
+          result.get('replayed') is True and result.get('undone')==s2 and nome_no_servidor()=='Lago B um' and
+          estado.saves[-1]['revision']==s1,(result,nome_no_servidor()))
+    check('a resposta apaga o alvo guardado, e a camada relida mostra o estado do servidor',
+          alvos()==[] and nome_na_camada()=='Lago B um',([p.name for p in alvos()],nome_na_camada()))
+
+    # Pelo botão do painel: o aviso diz que nada foi desfeito de novo ------------------------
+    panel=painel.VersioningPanel(None,iface,serviceBase,ctrl.sapActivity.getVersioning())
+    botao=panel.findChild(QtWidgets.QPushButton,'versioningUndo')
+    estado.perder_resposta_desfazer=True
+    try: botao.click()
+    finally: estado.perder_resposta_desfazer=False
+    check('botão: sem resposta, o aviso de servidor inacessível, s1 desfeito no servidor e o alvo guardado',
+          'inacess' in panel.notice.text() and nome_no_servidor()==antes and alvo()==s1,
+          (panel.notice.text(),nome_no_servidor(),alvo()))
+    botao.click()
+    check('botão: a repetição avisa que o desfazer anterior já tinha chegado, e nada foi desfeito de novo',
+          panel.notice.text().startswith(painel.UNDO_REPLAYED_TEXT) and nome_no_servidor()==antes and len(estado.saves)==base and alvos()==[],
+          (panel.notice.text(),nome_no_servidor(),len(estado.saves)))
+
+    # O alvo que não é mais o último: recusado, nada desfeito ---------------------------------
+    s3=salvar('Lago B três'); salvar('Lago B quatro')
+    versioning.write_pending_undo(serviceBase,repo,s3)
+    try:
+        painel.undo_last_save(client,serviceBase,repo); movido=None
+    except ServiceError as error:
+        movido=error
+    check('alvo que mudou: 409 undo_target_moved, nada desfeito, e o alvo apagado',
+          movido is not None and movido.code=='undo_target_moved' and nome_no_servidor()=='Lago B quatro' and alvos()==[],
+          (str(movido),getattr(movido,'code',None),nome_no_servidor()))
+
+    # Um salvamento novo apaga o alvo guardado: o próximo desfazer é o dele ------------------
+    versioning.write_pending_undo(serviceBase,repo,s3)
+    s5=salvar('Lago B cinco')
+    check('salvamento novo apaga o alvo de um desfazer sem resposta',alvos()==[])
+
+    # Pelo provedor da camada --------------------------------------------------------------
+    source=cobter.dataProvider()
+    erro=perdido(source.undo_last_save)
+    check('provedor: sem resposta, s5 desfeito no servidor e o alvo guardado',
+          erro is not None and nome_no_servidor()=='Lago B quatro' and alvo()==s5,(str(erro),nome_no_servidor(),alvo()))
+    result=source.undo_last_save()
+    check('provedor: a repetição recebe o recibo, e o salvamento anterior fica',
+          result.get('replayed') is True and result.get('undone')==s5 and nome_no_servidor()=='Lago B quatro' and alvos()==[],
+          (result,nome_no_servidor()))
+    result=source.undo_last_save()
+    check('provedor: o desfazer seguinte desfaz o salvamento anterior, nomeado',
+          result.get('replayed') is None and nome_no_servidor()=='Lago B três' and estado.desfazeres[-1].get('revision')!=s5,
+          (result,nome_no_servidor()))
 
 
 def versioning_reports():
