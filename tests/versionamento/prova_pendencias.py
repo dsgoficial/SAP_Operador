@@ -78,12 +78,25 @@ Os quatro achados que o chefe mandou entrar (2026-12-05):
 O Finalizar de clone grande (chefe, 2026-12-06):
 
 - `finalizar_em_andamento`: o diálogo do Finalizar REAL contra um SAP que
-  responde 409 `integracao_em_andamento` (a etapa do finaliza segue no serviço
-  de versionamento), depois 503, depois 201. No 409 a frase do SAP sai como
+  responde 409 `recusa_versionamento` (o serviço recusou a tarefa; até
+  2026-12-06 era o 409 de andamento, que agora a camada HTTP repete sozinha,
+  em `prova_andamento.py`), depois 503, depois 201. No 409 a frase do SAP sai como
   aviso, não erro, e o botão fica habilitado com o nome digitado; no 503 é
   erro e o botão volta habilitado; o terceiro clique finaliza sem redigitar. O
   anterior mostrava o 409 como erro e deixava o botão desabilitado até o
   operador redigitar o nome.
+
+O Atualizar com o bloco de clone grande (obra retomável 2, 2026-12-06):
+
+- `atualizar_em_andamento`: o "Atualizar com o bloco" REAL (o painel do
+  versionamento e o "Atualizar com o bloco antes" da prévia de conflitos)
+  contra um SAP que responde 409 `recusa_versionamento` (o serviço recusou a
+  etapa do pull) ou `operacao_em_andamento` da operação `finaliza` (a
+  finalização da atividade está em andamento, e o atualizar não a repete), depois
+  200. No 409 a frase do SAP sai como AVISO (âmbar no painel, caixa de aviso
+  na prévia), sem o prefixo "O clone não foi atualizado", sem erro e sem tela
+  de conflitos; o clique seguinte atualiza. O anterior mostrava o 409 como
+  erro, em vermelho e na caixa de erro.
 """
 import json
 import threading
@@ -95,7 +108,7 @@ from urllib.parse import urlsplit
 
 SCENARIOS=('fila_vazia','estatistica_regras','finalizar_sem_salvar','microcontrole_fila','tempo_limite','caminho_longo',
            'troca_de_atividade','linhagem_depois_da_queda','linhagem_servico_antigo','microcontrole_chave','sessao_pendente_por_data',
-           'finalizar_em_andamento')
+           'finalizar_em_andamento','atualizar_em_andamento')
 
 COBTER='cobter_massa_dagua_a'
 
@@ -904,11 +917,11 @@ def finalizar_em_andamento(c):
     from SAP_Operador.modules.sap.widgets.endActivityDialog import EndActivityDialog
     sf=c.servidor_falso
     original=sf.Handler._route
-    frase=('A preparação do pull desta finalização leva mais que 25 s no serviço de versionamento (tarefa t-1, 40%). '
-           'A integração continua no servidor; clique em Finalizar de novo em alguns instantes.')
+    frase=('A preparação do pull desta finalização falhou no serviço de versionamento: a sessão envelheceu '
+           '(stale_generation). Clique em Finalizar de novo.')
     respostas=[
-        (409,{'version':'3.56.0','success':False,'message':frase,'codigo':'integracao_em_andamento',
-              'dados':{'etapa':'pull_preparo','job_id':'t-1','repo_id':'r-1','estado_da_tarefa':'running','progresso':'40%'}}),
+        (409,{'version':'3.56.0','success':False,'message':frase,'codigo':'recusa_versionamento',
+              'dados':{'codigo_servico':'stale_generation','job_id':'t-1'}}),
         (503,{'version':'3.56.0','success':False,'message':'O serviço de versionamento não respondeu.','dados':None}),
         (201,{'version':'3.56.0','success':True,'message':'Atividade finalizada com sucesso','dados':None}),
     ]
@@ -940,10 +953,10 @@ def finalizar_em_andamento(c):
             return mensagens(c,n)
 
         msgs=clicar()
-        avisos=[m for m in msgs if m['tipo']=='warning' and 'A integração continua no servidor' in m['texto']]
-        c.check('409 integracao_em_andamento: a frase do SAP como AVISO, e nenhum erro',
+        avisos=[m for m in msgs if m['tipo']=='warning' and m['texto']==frase]
+        c.check('409 recusa_versionamento: a frase do SAP como AVISO, e nenhum erro',
                 len(finalizas)==1 and len(avisos)==1 and not [m for m in msgs if m['tipo']=='critical'],(finalizas,msgs))
-        c.check('409 integracao_em_andamento: o botão fica habilitado, com o nome digitado, e o diálogo aberto',
+        c.check('409 recusa_versionamento: o botão fica habilitado, com o nome digitado, e o diálogo aberto',
                 dialogo.endBtn.isEnabled() and dialogo.nameLe.text()==nome and dialogo.result()!=QtWidgets.QDialog.DialogCode.Accepted,
                 (dialogo.endBtn.isEnabled(),dialogo.nameLe.text(),dialogo.result()))
 
@@ -959,3 +972,86 @@ def finalizar_em_andamento(c):
                 (finalizas,msgs,dialogo.result()))
     finally:
         sf.Handler._route=original
+
+
+# O Atualizar com o bloco cuja etapa continua no servidor (obra retomável 2, 2026-12-06)
+
+def atualizar_em_andamento(c):
+    from SAP_Operador.modules.versionamento import painel
+    from SAP_Operador.modules.versionamento.conflitos import atividade
+    sf=c.servidor_falso
+    original=sf.Handler._route
+    frase_pull=('A preparação do pull desta atualização falhou no serviço de versionamento: a sessão envelheceu '
+                '(stale_generation). Clique em Atualizar com o bloco de novo.')
+    frase_merge=('A finalização desta atividade continua no servidor (etapa merge_preparo, tarefa t-3): o clone não se '
+                 'atualiza enquanto ela não termina. Clique em Finalizar de novo para concluí-la. Nada foi alterado.')
+    fila=[]
+    atualizacoes=[]
+
+    def route(self,method):
+        path=urlsplit(self.path).path
+        if path.startswith('/api/versionamento/atividade/') and path.endswith('/atualizar') and method=='POST' and fila:
+            with self.estado.lock:
+                self.estado.pedidos.append({'method':method,'path':path,'query':{},'body':None})
+                atualizacoes.append(path)
+                frase,etapa=fila.pop(0)
+            # A recusa do pull, ou o andamento do FINALIZA (não se repete no atualizar).
+            andando=etapa=='merge_preparo'
+            return self._send(409,{'version':'3.56.0','success':False,'message':frase,
+                                   'codigo':'operacao_em_andamento' if andando else 'recusa_versionamento',
+                                   'dados':{'operacao':'finaliza','etapa':etapa,'etapa_numero':3,'etapas_total':4,'job_id':'t-2',
+                                            'repo_id':'r-1'} if andando else {'codigo_servico':'stale_generation','job_id':'t-2'}})
+        if path.startswith('/api/versionamento/atividade/') and path.endswith('/atualizar') and method=='POST':
+            atualizacoes.append(path)
+        return original(self,method)
+    sf.Handler._route=route
+    conflitos=[]
+    resolver=c.sap.resolveVersioningConflict
+    c.sap.resolveVersioningConflict=lambda *a,**k:conflitos.append(a) or False
+    try:
+        carregar(c)
+        c.ctrl.qgis.getMainWindow=lambda:None
+        panel=painel.VersioningPanel(None,c.iface,c.ctrl.getVersioningServiceBase(),c.ctrl.sapActivity.getVersioning(),
+                                     pull=lambda:c.sap.updateVersionedActivity(None))
+
+        for frase,etapa,rotulo in ((frase_pull,'pull_preparo','a etapa do pull segue no serviço'),
+                                   (frase_merge,'merge_preparo','a finalização está em andamento')):
+            fila.append((frase,etapa))
+            n=len(c.log['mensagens']); antes=len(atualizacoes)
+            panel.notice.clear()
+            resposta=panel.guard(lambda:panel.update_from_parent())
+            texto=panel.notice.text(); cor=panel.notice.styleSheet()
+            c.check('painel, 409 ({0}): a frase do SAP como AVISO em âmbar, sem o "não foi atualizado"'.format(rotulo),
+                    texto==frase and '#8a5a00' in cor and '#a23434' not in cor and 'não foi atualizado' not in texto,(texto,cor))
+            c.check('painel, 409 ({0}): erro False, aviso True, não atualizado, um pedido, nenhuma caixa e nenhuma tela de conflitos'.format(rotulo),
+                    isinstance(resposta,dict) and resposta.get('erro') is False and resposta.get('aviso') is True and
+                    not resposta.get('atualizado') and len(atualizacoes)==antes+1 and not mensagens(c,n) and not conflitos,
+                    (resposta,atualizacoes[antes:],mensagens(c,n),conflitos))
+
+        antes=len(atualizacoes)
+        panel.notice.clear()
+        resposta=panel.guard(lambda:panel.update_from_parent())
+        c.check('painel: o clique seguinte atualiza (200), em verde',
+                isinstance(resposta,dict) and resposta.get('atualizado') and len(atualizacoes)==antes+1 and
+                panel.notice.text().startswith('Clone atualizado') and '#176e69' in panel.notice.styleSheet(),
+                (resposta,panel.notice.text(),panel.notice.styleSheet()))
+
+        # "Atualizar com o bloco antes", da prévia de conflitos do Finalizar.
+        c.estado.previa={'conflicts':1,'features':1,'by_kind':{'concurrent_update':1},
+                         'by_class':{COBTER:{'features':1,'conflicts':1}},'mode':'pull'}
+        realExec=atividade.PreviewDialog.exec
+        atividade.PreviewDialog.exec=lambda dialog:(dialog.choose('update'),1)[1]
+        try:
+            fila.append((frase_pull,'pull_preparo'))
+            n=len(c.log['mensagens']); antes=len(atualizacoes)
+            segue=c.ctrl.confirmConflictPreview()
+            msgs=mensagens(c,n)
+            c.check('prévia, 409: a frase do SAP numa caixa de AVISO, nenhum erro, e não finaliza',
+                    segue is False and len(atualizacoes)==antes+1 and [m['tipo'] for m in msgs]==['warning'] and
+                    msgs[0]['texto']==frase_pull and not conflitos,(segue,atualizacoes[antes:],msgs,conflitos))
+        finally:
+            atividade.PreviewDialog.exec=realExec
+            c.estado.previa=None
+    finally:
+        sf.Handler._route=original
+        c.sap.resolveVersioningConflict=resolver

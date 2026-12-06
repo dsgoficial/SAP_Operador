@@ -2,8 +2,10 @@
 
 Ferramenta de conflito (obra F1 a F4, contrato de 2026-12-03): os itens levam
 `ours_meta`/`theirs_meta` e `review`; a sessão guarda a posição (`cursor`);
-o resolve aceita `choice: "both"` na inclusão concorrente (com `renumbered`)
-e recusa as identidades de `recusar_resolve`; `GET .../decisions`; as rotas do
+o resolve aceita `choice: "both"` na inclusão concorrente (com `renumbered`
+e o lado renumerado em `renumbered.side`, como o `both_renumbers` do item, pela
+capacidade `resolve_both_side`; as identidades de `ambas_fora` respondem 409
+`selection`, as duas inclusões fora da seleção do destino) e recusa as identidades de `recusar_resolve`; `GET .../decisions`; as rotas do
 SAP `atividade/:id/previa_conflitos`, `divergencia`, `sessao/decisoes`,
 `sessao/cursor`, `sessao/itens/:classe/:dsg_id/revisao` e `bloco/:id/presenca`
 (rota ausente: 404, como o servidor anterior); e o recibo do salvamento
@@ -235,6 +237,12 @@ class Estado:
         self.cursor=None; self.cursores=[]; self.revisoes=[]; self.renumeradas={}
         # "Ficar com as duas" (choice 'both'): False responde 400, como o serviço sem ele.
         self.aceita_ambas=True
+        # O lado que ele renumera (contrato seção 14, decisão de 2026-12-06): o item
+        # guarda `both_renumbers` na orientação do merge ('theirs' por regra) e a
+        # resposta leva `renumbered.side`; no pull os dois se invertem, como os lados.
+        # `ambas_fora`: as identidades cujas duas inclusões estão fora da seleção (409
+        # `selection`, nada gravado); `sem_lado`: o serviço anterior, sem a chave nem o side.
+        self.ambas_fora=set(); self.sem_lado=False
         # Identidades cujo resolve o serviço recusa (409), para a parada no lote.
         self.recusar_resolve=set()
         # Rotas do SAP sob /api/versionamento: None (ou False) responde 404, como o servidor anterior.
@@ -270,7 +278,11 @@ class Estado:
                       ours_meta=meta(i.get('ours_meta')),theirs_meta=meta(i.get('theirs_meta')))
             if item.get('base') is None and any(c['kind']=='concurrent_insert' for c in item['conflicts']) and 'both_allowed' not in item:
                 item['both_allowed']=self.aceita_ambas
-            if pull: item=dict(item,ours=item['theirs'],theirs=item['ours'],ours_meta=item.get('theirs_meta'),theirs_meta=item.get('ours_meta'))
+            if self.sem_lado: item.pop('both_renumbers',None)
+            elif 'both_renumbers' not in item and item.get('both_allowed'): item['both_renumbers']='theirs'
+            if pull:
+                item=dict(item,ours=item['theirs'],theirs=item['ours'],ours_meta=item.get('theirs_meta'),theirs_meta=item.get('ours_meta'))
+                if item.get('both_renumbers') in ('ours','theirs'): item['both_renumbers']=INVERSO[item['both_renumbers']]
             out.append(item)
         return {'items':out,'next':None,'counts':{'conflict':sum(1 for i in self.items if i['status']=='conflict')}}
 
@@ -712,7 +724,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not estado.aceita_ambas or not inclusion:
                     return self._send(400,{'error':'Escolha "both" só vale na inclusão concorrente.' if estado.aceita_ambas else
                                            'Parâmetro choice desconhecido.'})
+                if body['id'] in estado.ambas_fora:
+                    estado.resolucoes_recusadas.append(body)
+                    return self._send(409,{'error':'Resolução recusada: '+body['dataset']+' '+body['id']+': ficar com as duas versões exige '
+                                           'um dos lados dentro da seleção do destino, e as duas inclusões estão fora dela','code':'selection'})
                 novo=_id(); renumbered={'from':body['id'],'to':novo}
+                if not estado.sem_lado:
+                    lado=item.get('both_renumbers') or 'theirs'
+                    renumbered['side']=INVERSO[lado] if repo==estado.atividade else lado
                 item['status']='resolved'; item['result']=item['ours']; estado.registrar_decisao(body,renumbered)
                 return self._send(200,{'resolved':True,'id':body['id'],'renumbered':renumbered})
             if method=='POST' and rest[2:]==['resolve'] and body.get('id') in estado.recusar_resolve:
@@ -730,6 +749,9 @@ class Handler(BaseHTTPRequestHandler):
                 item['status']='resolved'; item['result']=body['result']; estado.decisoes.append(body)
                 return self._send(200,{'resolved':True})
         return self._send(404,{'error':'Rota ausente no servidor falso: '+method+' '+path})
+
+
+INVERSO={'ours':'theirs','theirs':'ours'}
 
 
 def iniciar(modo='versionado'):

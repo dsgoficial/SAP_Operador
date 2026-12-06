@@ -16,7 +16,7 @@ import json
 import uuid
 from types import SimpleNamespace
 
-SCENARIOS=('arvore_e_teclado','justificativa_ao_descartar','mudar_decisao','ambas_na_inclusao','sentido_inverter',
+SCENARIOS=('arvore_e_teclado','justificativa_ao_descartar','mudar_decisao','ambas_na_inclusao','ambas_lado_renumerado','sentido_inverter',
            'editar_no_mapa','validacao_bloqueia','aplicar_filtrados','revisado_persistente','divergencia_e_previa',
            'presenca','somente_leitura','recibo')
 
@@ -400,6 +400,80 @@ def ambas_na_inclusao(c):
           dialog.notice.text())
     c.estado.aceita_ambas=True
     dialog.done(0)
+
+
+def abrir_no_modo(c,items,modo):
+    """A tela da sessão de merge (no bloco) ou da de pull (no clone da atividade), com as rotas do SAP."""
+    from SAP_Operador.modules.versionamento import painel
+    if modo=='merge': return abrir(c,items)
+    c.estado.items=items; c.estado.sessao_repo=c.estado.atividade
+    resolver=painel.SessionResolver(cliente(c),c.estado.atividade,c.estado.sessao,c.estado.atividade,sap=c.sap.sessionRoutes())
+    return painel.ConflictDialog(None,resolver,iface=c.iface)
+
+
+def texto_especial(dialog):
+    from qgis.PyQt.QtWidgets import QLabel
+    rotulos=[w for w in dialog.findChildren(QLabel) if w.objectName()=='conflictSpecialText']
+    return rotulos[-1].text() if rotulos else ''
+
+
+def ambas_lado_renumerado(c):
+    """"Ficar com as duas" diz qual lado ganha o identificador novo (decisão do chefe de
+    2026-12-06, contrato seção 14): o painel lê o `both_renumbers` do item e a mensagem
+    depois da decisão lê o `renumbered.side` da resposta, os dois em ours/theirs da
+    sessão, e a tela fala do lado do OPERADOR ("a sua" ou "a outra"). Nos dois modos
+    (merge, onde o meu é `theirs`, e pull, onde o meu é `ours`) e com os dois lados
+    renumerados. Sem a chave (serviço anterior), o `theirs` da sessão. As duas inclusões
+    fora da seleção do destino: 409 `selection`, a frase própria, o item pendente.
+
+    Como reprova o código anterior: o texto fixo "(a outra ganha identificador novo)"
+    erra sempre que o renumerado é o do operador (no merge, o padrão do serviço), a
+    mensagem depois da decisão não diz o lado, e o 409 `selection` saía cru."""
+    from SAP_Operador.modules.versionamento import painel
+    check=c.check
+    vistos=[]
+    for modo in ('merge','pull'):
+        # Na orientação guardada no falso (a do merge), `theirs` é o meu; no pull ele inverte.
+        for guardado,meu in (('theirs',True),('ours',False)):
+            i=item_inclusao(c); i['both_renumbers']=guardado
+            dialog=abrir_no_modo(c,[i],modo)
+            texto=texto_especial(dialog)
+            esperado=('a sua ganha identificador novo, e a outra fica com esta identidade' if meu else
+                      'a outra ganha identificador novo, e a sua fica com esta identidade')
+            check('{0}, renumera {1}: o painel diz "{2}"'.format(modo,'a minha' if meu else 'a outra',esperado),
+                  esperado in texto,texto)
+            dialog.special_buttons['both'].click()
+            novo=(c.estado.renumeradas.get(id(c.estado.decisoes[-1])) or {}).get('to') if c.estado.decisoes else None
+            depois=('A sua edição entrou com o identificador novo {0}, e a outra ficou com {1}.' if meu else
+                    'A outra edição entrou com o identificador novo {0}, e a sua ficou com {1}.').format(novo,i['feature_id'])
+            check('{0}, renumera {1}: a mensagem depois da decisão diz o lado'.format(modo,'a minha' if meu else 'a outra'),
+                  bool(novo) and depois in dialog.notice.text() and i['status']=='resolved',dialog.notice.text())
+            vistos.append((modo,guardado,texto,dialog.notice.text()))
+            dialog.done(0)
+    # O serviço anterior: sem `both_renumbers` nem `side`, renumera o `theirs` da sessão.
+    c.estado.sem_lado=True
+    try:
+        for modo,meu in (('merge',True),('pull',False)):
+            i=item_inclusao(c)
+            dialog=abrir_no_modo(c,[i],modo)
+            texto=texto_especial(dialog)
+            esperado='a sua ganha identificador novo' if meu else 'a outra ganha identificador novo'
+            check('serviço anterior, {0}: o theirs da sessão é renumerado ("{1}")'.format(modo,esperado),esperado in texto,texto)
+            dialog.special_buttons['both'].click()
+            check('serviço anterior, {0}: a mensagem sem o lado, com o identificador novo'.format(modo),
+                  'entrou também com o identificador novo' in dialog.notice.text(),dialog.notice.text())
+            dialog.done(0)
+    finally:
+        c.estado.sem_lado=False
+    # As duas inclusões fora da seleção do destino: 409 `selection`, nada gravado.
+    i=item_inclusao(c); c.estado.ambas_fora.add(i['feature_id'])
+    dialog=abrir(c,[i]); antes=len(c.estado.decisoes); sent=len(resolves(c))
+    dialog.special_buttons['both'].click()
+    check('409 selection: a frase própria, o item pendente e nada gravado',
+          len(resolves(c))==sent+1 and dialog.notice.text().startswith(getattr(painel,'BOTH_SELECTION','<sem a frase>')) and
+          i['status']=='conflict' and len(c.estado.decisoes)==antes,dialog.notice.text())
+    dialog.done(0)
+    c.log['ambas_lado_renumerado']=vistos
 
 
 def sentido_inverter(c):

@@ -3,7 +3,7 @@ from SAP_Operador.modules.sap.factories.sapApiHttpSingleton import SapApiHttpSin
 from SAP_Operador.modules.sap.factories.dataModelFactory import DataModelFactory
 from SAP_Operador.modules.sap.factories.guiFactory import GUIFactory
 from SAP_Operador.modules.utils.factories.utilsFactory import UtilsFactory
-from SAP_Operador.modules.sap.api.sapHttp import VersioningConflict
+from SAP_Operador.modules.sap.api.sapHttp import VersioningConflict, avisoDoVersionamento
 from qgis.PyQt import QtCore, uic, QtWidgets
 
 class RemoteSapCtrl(SapCtrl):
@@ -208,7 +208,12 @@ class RemoteSapCtrl(SapCtrl):
         """"Atualizar com o bloco": o pull do bloco (ou do lote, na integração) no clone
         da atividade, pela rota do SAP (`POST /api/versionamento/atividade/:id/atualizar`).
         O 409 com sessão abre a tela de conflitos; "Atualizar de novo" repete o pedido, e o
-        SAP retoma a sessão resolvida. Devolve {'atualizado', 'mensagem', 'erro'}."""
+        SAP retoma a sessão resolvida. O 409 `operacao_em_andamento` do pull a camada HTTP
+        espera sozinha, com a barra de progresso; chega aqui quando o operador para de
+        esperar (`avisado`: a barra já avisou) ou quando a operação em andamento é a
+        finalização da atividade. Ele e a recusa do serviço (`recusa_versionamento`) são
+        aviso: a frase do SAP, com `erro` False e `aviso` True. Devolve {'atualizado',
+        'mensagem', 'erro', 'aviso', 'avisado'}."""
         url = '{0}/versionamento/atividade/{1}/atualizar'.format(self.sapApi.getServer(), self.activityDataModel.getId())
         while True:
             try:
@@ -222,6 +227,9 @@ class RemoteSapCtrl(SapCtrl):
                                 'Use "Conflitos pendentes" para voltar a eles.'
                 }
             except Exception as error:
+                if avisoDoVersionamento(error) is not None:
+                    return {'atualizado': False, 'erro': False, 'aviso': True, 'mensagem': str(error),
+                            'avisado': bool(getattr(error, 'avisado', False))}
                 return {'atualizado': False, 'erro': True, 'mensagem': 'O clone não foi atualizado: {0}'.format(error)}
             try:
                 dados = (response.json() or {}).get('dados') or {}

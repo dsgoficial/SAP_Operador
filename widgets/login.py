@@ -5,6 +5,7 @@ from qgis import gui
 from SAP_Operador.config import Config
 from SAP_Operador.modules.sap.interfaces.ILogin  import ILogin
 from SAP_Operador.modules.utils.factories.utilsFactory import UtilsFactory
+from SAP_Operador.modules.sap.api.sapHttp import avisoDoVersionamento
 
 class Login(QtWidgets.QDialog, ILogin):
 
@@ -33,6 +34,9 @@ class Login(QtWidgets.QDialog, ILogin):
     def showErrorMessageBox(self, title, message):
         errorMessageBox = self.messageFactory.createMessage('ErrorMessageBox')
         errorMessageBox.show(self, title, message)
+
+    def showWarningMessageBox(self, title, message):
+        self.messageFactory.createMessage('WarningMessageBox').show(self, title, message)
 
     def getLoginDialogUiPath(self):
         return os.path.join(
@@ -145,6 +149,14 @@ class Login(QtWidgets.QDialog, ILogin):
             else:
                 self.reject()
         except Exception as e:
+            # O início da atividade que continua no servidor (o operador parou
+            # de esperar a barra, que já avisou) ou que o serviço recusou: aviso,
+            # e o "Entrar" seguinte retoma.
+            aviso = avisoDoVersionamento(e)
+            if aviso is not None:
+                if aviso:
+                    self.showWarningMessageBox('Aviso', aviso)
+                return
             self.showErrorMessageBox('Erro', str(e))
 
     def isValidRemoteInput(self):
