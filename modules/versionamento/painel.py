@@ -1064,16 +1064,24 @@ class OverlapDialog(QDialog):
 # Ações do clone: desfazer, dividir, fundir, histórico ------------------------------
 
 def undo_last_save(client,serviceBase,repo):
-    """Desfaz o último salvamento do clone vivo e relê as camadas abertas dele."""
+    """Desfaz o último salvamento do clone vivo e relê as camadas abertas dele.
+
+    O pedido nomeia o salvamento (`versioning.undo_save`): repetido depois de uma
+    resposta perdida, ele recebe o recibo do primeiro (`replayed`) e não desfaz o
+    salvamento anterior."""
     layers=repo_layers(serviceBase,repo)
     if unsaved_layers(layers):
         raise ValueError('Salve ou descarte as edições pendentes das camadas antes de desfazer.')
     status=client.request('/repos/'+repo+'/status')
-    result=client.request('/repos/'+repo+'/undo',{'expected_generation':status['generation']},'POST')
+    result=versioning.undo_save(client,serviceBase,repo,{'expected_generation':status['generation']})
     reload_layers(layers)
     # As marcas de revisão pendentes não foram salvas nem desfeitas: continuam no buffer.
     result['marcas_pendentes']=sorted(layer.name() for layer in layers if review_marks_pending(layer))
     return result
+
+
+UNDO_REPLAYED_TEXT=('O desfazer anterior já tinha chegado ao servidor (a resposta dele se perdeu): '
+                    'aquele salvamento já estava desfeito, e nada foi desfeito de novo.')
 
 
 def lineage_target(layer):
@@ -1101,6 +1109,8 @@ def lineage_request(client,layer,parts,operation,body,attempts):
         if getattr(error,'status',0): attempts.pop(content,None)
         raise
     attempts.pop(content,None)
+    # Um salvamento novo: o próximo desfazer é o dele (provider.undo_save).
+    versioning.drop_pending_undo(parts['service'],repo)
     if layer.isValid(): layer.removeSelection(); layer.reload(); layer.updateExtents(); layer.triggerRepaint()
     return answer
 
@@ -1312,7 +1322,8 @@ class VersioningPanel(QDialog):
         result=undo_last_save(self.client,self.serviceBase,self.repo)
         cancelled=result.get('lineage_cancelled') or []
         marks=result.get('marcas_pendentes') or []
-        self.message(('Operação de linhagem cancelada: as originais voltaram e as partes foram removidas.' if cancelled else
+        self.message((UNDO_REPLAYED_TEXT if result.get('replayed') else
+                      'Operação de linhagem cancelada: as originais voltaram e as partes foram removidas.' if cancelled else
                       'Salvamento desfeito: '+str(result.get('features',0))+' feição(ões) voltaram ao estado anterior.')+
                      (' As marcas de revisão ainda não salvas ('+', '.join(marks)+') não foram desfeitas nem salvas: '
                       'continuam no buffer e vão ao serviço quando a barra de revisão salvar.' if marks else ''))
