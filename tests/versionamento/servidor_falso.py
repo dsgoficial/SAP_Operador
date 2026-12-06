@@ -418,12 +418,13 @@ class Estado:
         dataset=body['dataset']
         if body.get('expected_generation')!=self.generation:
             return 409,{'error':'Geração vencida.','code':'stale_generation'}
-        # O original que não está vivo: o 409 do serviço real, com o código
-        # genérico (sync/src/lineage.rs, medido no J6 em 2026-12-05).
+        # O original que não está vivo: o 409 do serviço real, com `not_alive`
+        # (obra do desfazer, sync/src/lineage.rs, Error::NotAlive); com
+        # `codigo_nao_viva='conflict'`, o do serviço anterior (medido no J6).
         for old in ([body['id']] if operation=='split' else body['ids']):
             if old not in self.features[dataset]:
                 return 409,{'error':'A feição '+dataset+'/'+old+' não existe viva neste repositório: só uma feição presente é dividida, fundida ou depreciada.',
-                            'code':'conflict'}
+                            'code':getattr(self,'codigo_nao_viva','not_alive')}
         before={}
         if operation=='split':
             original=self.features[dataset].pop(body['id']); before[body['id']]=original; created=[]

@@ -74,7 +74,9 @@ Cenários:
   `estatistica_regras` (D10), `finalizar_sem_salvar`, `microcontrole_fila`
   (J14/D9), `tempo_limite` (D7) e `caminho_longo`; e os quatro achados que
   o chefe mandou entrar: `troca_de_atividade`, `linhagem_depois_da_queda`
-  (J6), `microcontrole_chave` e o verificador real na `fila_vazia`.
+  e `linhagem_servico_antigo` (J6, com o `not_alive` e com o `conflict`),
+  `microcontrole_chave`, `sessao_pendente_por_data` e o verificador real na
+  `fila_vazia`.
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.

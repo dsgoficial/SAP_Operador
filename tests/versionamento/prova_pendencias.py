@@ -55,6 +55,16 @@ Os quatro achados que o chefe mandou entrar (2026-12-05):
   sido gravada no servidor; a camada foi relida", com a camada relida. Um 409
   da mesma divisão cuja original saiu por outro evento continua erro, e o 409
   sem queda anterior também. O anterior mostrava o 409 cru e não relia.
+- `linhagem_servico_antigo` (J6): o mesmo, com o serviço anterior, que
+  responde o 409 "não existe viva" com o código genérico `conflict` (o
+  `linhagem_depois_da_queda` usa o `not_alive` do serviço novo). Nos dois, o
+  409 de outro código depois da queda (geração vencida) é erro sem ler a
+  linhagem, e a tentativa guardada continua: o código decide primeiro.
+- `sessao_pendente_por_data`: "Conflitos pendentes" acha a sessão pelo
+  `prepared_at` (a mais nova preparada), com duas sessões preparadas cujos
+  UUIDs estão na ordem inversa à de criação; sem o campo (serviço anterior),
+  a ordem da listagem de trás para frente, como antes. O anterior pegava a
+  última da listagem, que vai por UUID, e retomava a sessão velha.
 - `microcontrole_chave`: a fila do microcontrole é por usuário e atividade
   (`<base>:<usuario>:<atividade>`); a fila global antiga sai no início do
   microcontrole (enviada, e a recusada descartada com log), a chave antiga é
@@ -71,7 +81,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 SCENARIOS=('fila_vazia','estatistica_regras','finalizar_sem_salvar','microcontrole_fila','tempo_limite','caminho_longo',
-           'troca_de_atividade','linhagem_depois_da_queda','microcontrole_chave')
+           'troca_de_atividade','linhagem_depois_da_queda','linhagem_servico_antigo','microcontrole_chave','sessao_pendente_por_data')
 
 COBTER='cobter_massa_dagua_a'
 
@@ -607,6 +617,14 @@ def troca_de_atividade(c):
 # Achado 3 (J6): a repetição da linhagem que caiu depois de gravada -------------------
 
 def linhagem_depois_da_queda(c):
+    linhagem(c,'not_alive')
+
+
+def linhagem_servico_antigo(c):
+    linhagem(c,'conflict')
+
+
+def linhagem(c,codigo):
     from qgis.PyQt.QtCore import QSettings
     from SAP_Operador.modules.versionamento import painel
     pendentes='productiontools:versionamento:linhagem_sem_resposta'
@@ -614,6 +632,8 @@ def linhagem_depois_da_queda(c):
     layers=carregar(c)
     cobter=layers[COBTER]
     estado=c.estado
+    estado.codigo_nao_viva=codigo
+    c.log['codigo_nao_viva']=codigo
     c.iface.activeLayer.return_value=cobter
     panel=painel.VersioningPanel(None,c.iface,c.ctrl.getVersioningServiceBase(),c.ctrl.sapActivity.getVersioning())
 
@@ -623,6 +643,8 @@ def linhagem_depois_da_queda(c):
         return alvo
 
     def posts(): return len([p for p in estado.pedidos if p['method']=='POST' and '/lineage/' in p['path']])
+
+    def leituras(): return len([p for p in estado.pedidos if p['method']=='GET' and p['path'].endswith('/lineage')])
 
     def na_camada(): return sorted(f['dsg_id'] for f in cobter.getFeatures())
     try:
@@ -641,8 +663,11 @@ def linhagem_depois_da_queda(c):
 
         # 2. O operador repete a divisão: 409 "não existe viva" no serviço.
         selecionar(estado.f1)
+        lidas=leituras()
         panel.guard(lambda:panel.split(corte,'divisão que caiu'))
         texto=panel.notice.text()
+        c.check('J6 ({0}): o 409 da original morta leva à leitura da linhagem, uma por original'.format(codigo),leituras()==lidas+1,
+                leituras()-lidas)
         c.check('J6: a repetição foi ao serviço e não gravou de novo',posts()==n+2 and estado.generation==geracao+1,
                 (posts()-n,estado.generation-geracao))
         c.check('J6: o operador vê "A operação já tinha sido gravada no servidor; a camada foi relida", sem o 409 cru',
@@ -659,6 +684,22 @@ def linhagem_depois_da_queda(c):
         estado.cair_linhagem=1
         panel.guard(lambda:panel.split(corte2,'outra divisão que caiu'))
         gravou=estado.f2 in estado.lineage
+        # 3a. A repetição leva outro 409 (geração vencida): o código decide, é
+        # erro sem ler a linhagem, e a tentativa que caiu continua guardada.
+        real_op=estado.lineage_op
+        estado.lineage_op=lambda operation,body:(409,{'error':'Geração vencida.','code':'stale_generation'})
+        try:
+            antes=na_camada(); lidas=leituras()
+            selecionar(estado.f2)
+            panel.guard(lambda:panel.split(corte2,'outra divisão que caiu'))
+            texto=panel.notice.text()
+        finally:
+            estado.lineage_op=real_op
+        guardada=QSettings().value(pendentes,'') or ''
+        c.check('J6 ({0}): depois da queda, o 409 de outro código (geração vencida) é erro, sem ler a linhagem nem reler a camada'.format(codigo),
+                gravou and 'Geração vencida' in texto and 'já tinha sido gravada' not in texto and leituras()==lidas and na_camada()==antes,
+                (gravou,texto,leituras()-lidas,antes,na_camada()))
+        c.check('J6 ({0}): a tentativa que caiu continua guardada depois desse 409'.format(codigo),estado.f2 in guardada,guardada)
         if gravou:
             estado.lineage[estado.f2]['reason']='depreciada por outra pessoa'
             estado.lineage[estado.f2]['operation']='deprecate'
@@ -794,3 +835,39 @@ def microcontrole_chave(c):
         server.shutdown(); server.server_close()
         limpar()
         for k,v in guardadas.items(): QSettings().setValue(k,v)
+
+
+# "Conflitos pendentes": a sessão pela ordem de criação -------------------------------
+
+def sessao_pendente_por_data(c):
+    from SAP_Operador.modules.versionamento import painel
+    from SAP_Operador.modules.versionamento.client import Client
+    # UUIDs na ordem inversa à de criação: a listagem, que vai por id, traz a
+    # nova antes da velha (o caso que o serviço da obra do desfazer prova).
+    velha='f0000000-0000-4000-8000-000000000001'
+    nova='a0000000-0000-4000-8000-000000000002'
+    listagem={}
+    lidas=[]
+
+    def responder(method,path,body):
+        if path.endswith('/sessions'):
+            return 200,{'sessions':listagem['linhas'],'next':None}
+        sid=path.rsplit('/',1)[-1]
+        lidas.append(sid)
+        return 200,{'id':sid,'mode':'pull','state':'prepared','counts':{'conflict':1}}
+    server,url=servidor(responder)
+    try:
+        client=Client(url+'/api/versionamento/servico',token='tok-prova')
+        linhas=[{'id':nova,'mode':'pull','state':'prepared','source_id':'bloco','target_id':'clone','prepared_at':'2026-12-05T21:10:00.500Z'},
+                {'id':velha,'mode':'pull','state':'prepared','source_id':'bloco','target_id':'clone','prepared_at':'2026-12-05T20:55:00.100Z'}]
+        casos=(('com prepared_at (serviço novo)',linhas,nova),
+               ('sem prepared_at (serviço anterior): a ordem da listagem de trás para frente',
+                [{k:v for k,v in l.items() if k!='prepared_at'} for l in linhas],velha))
+        for rotulo,linhas_do_caso,esperada in casos:
+            listagem['linhas']=linhas_do_caso; del lidas[:]
+            achada=painel.pending_session(client,'clone',())
+            sessao=achada[0].session if achada else None
+            c.check('Conflitos pendentes, {0}: retoma a sessão {1}'.format(rotulo,'nova' if esperada==nova else 'da última linha'),
+                    sessao==esperada,(sessao,lidas))
+    finally:
+        server.shutdown(); server.server_close()

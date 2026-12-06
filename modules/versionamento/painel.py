@@ -341,11 +341,23 @@ def pending_session(client,packageRepo,candidates=()):
         found=check(payload.session,session_repository(client,packageRepo,payload))
         if found: return found
     listing=client.request('/repos/'+packageRepo+'/sessions'+query(limit=500))
-    for row in reversed(listing.get('sessions') or []):
-        if row.get('mode')=='pull' and row.get('state')=='prepared':
-            found=check(row.get('id'),packageRepo)
-            if found: return found
+    for row in newest_prepared_pulls(listing.get('sessions') or []):
+        found=check(row.get('id'),packageRepo)
+        if found: return found
     return None
+
+
+def newest_prepared_pulls(rows):
+    """Os pulls preparados da listagem, do mais novo para o mais velho. O serviço
+    lista por identificador, um UUID aleatório que não dá a ordem de criação; o
+    `prepared_at` dá (capacidade `session_order`, controle_acervo, obra do
+    desfazer, decisão do chefe de 2026-12-05). Sem o campo (serviço anterior),
+    vale a ordem da listagem de trás para frente, como antes; a linha sem ele
+    vem depois das que o trazem."""
+    prepared=[row for row in rows if row.get('mode')=='pull' and row.get('state')=='prepared']
+    dated=[row for row in prepared if isinstance(row.get('prepared_at'),str) and row.get('prepared_at')]
+    undated=[row for row in prepared if row not in dated]
+    return sorted(dated,key=lambda row:row['prepared_at'],reverse=True)+list(reversed(undated))
 
 
 class SessionResolver:
@@ -1091,12 +1103,15 @@ def lineage_target(layer):
 # A repetição lê a geração nova e leva outro request_id, e o serviço recusa com
 # 409 "não existe viva" (provado no serviço real, controle_acervo,
 # service/tests/process_crash.rs, nos pontos depois_do_commit e
-# antes_de_responder). O 409 traz só `code: "conflict"`, o mesmo de qualquer
-# recusa de linhagem (sync/src/lineage.rs, Error::invalid): o plugin decide pelo
-# estado e não pelo texto. Guarda no perfil a tentativa sem resposta, chaveada
-# por (repo, operação, classe, originais) e sem a geração; no 409 dessa mesma
-# operação, lê a linhagem das originais: depreciadas por um evento da mesma
-# operação com o mesmo motivo, a operação já estava gravada.
+# antes_de_responder). O serviço da obra do desfazer responde esse 409 com
+# `code: "not_alive"` (sync/src/lineage.rs, Error::NotAlive); o anterior, com o
+# genérico `conflict`. Guarda no perfil a tentativa sem resposta, chaveada por
+# (repo, operação, classe, originais) e sem a geração. No 409 dessa mesma
+# operação, o código decide primeiro: `not_alive` (ou `conflict`, do serviço
+# anterior) leva à leitura da linhagem das originais, como confirmação;
+# depreciadas por um evento da mesma operação com o mesmo motivo, a operação já
+# estava gravada. Outro código é erro, sem ler a linhagem.
+LINEAGE_NOT_ALIVE_CODES=('not_alive','conflict')
 LINEAGE_ALREADY_SAVED='A operação já tinha sido gravada no servidor; a camada foi relida.'
 LINEAGE_PENDING_SETTING='productiontools:versionamento:linhagem_sem_resposta'
 LINEAGE_PENDING_LIMIT=50
@@ -1164,14 +1179,15 @@ def lineage_request(client,layer,parts,operation,body,attempts):
             lineage_pending(lambda p:p.__setitem__(pending,body.get('reason')))
             raise
         stored=lineage_pending()
-        if code==409 and pending in stored:
+        if code==409 and getattr(error,'code',None) in LINEAGE_NOT_ALIVE_CODES and pending in stored:
             answer=lineage_already_saved(client,repo,operation,parts['dataset'],body,stored[pending])
+            # A original não está viva: a linhagem respondeu se foi esta operação.
+            lineage_pending(lambda p:p.pop(pending,None))
             if answer is not None:
-                lineage_pending(lambda p:p.pop(pending,None))
                 reload_layer(layer)
                 return answer
-        # Outra recusa (4xx) encerra a tentativa; o 5xx não diz se gravou.
-        if code<500: lineage_pending(lambda p:p.pop(pending,None))
+        # Outra recusa (geração vencida, corpo inválido) ou o 5xx não dizem se a
+        # tentativa que caiu gravou: ela continua guardada.
         raise
     attempts.pop(content,None)
     if pending in lineage_pending(): lineage_pending(lambda p:p.pop(pending,None))
