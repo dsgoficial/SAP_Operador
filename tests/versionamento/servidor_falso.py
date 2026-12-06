@@ -418,6 +418,13 @@ class Estado:
         dataset=body['dataset']
         if body.get('expected_generation')!=self.generation:
             return 409,{'error':'Geração vencida.','code':'stale_generation'}
+        # O original que não está vivo: o 409 do serviço real, com `not_alive`
+        # (obra do desfazer, sync/src/lineage.rs, Error::NotAlive); com
+        # `codigo_nao_viva='conflict'`, o do serviço anterior (medido no J6).
+        for old in ([body['id']] if operation=='split' else body['ids']):
+            if old not in self.features[dataset]:
+                return 409,{'error':'A feição '+dataset+'/'+old+' não existe viva neste repositório: só uma feição presente é dividida, fundida ou depreciada.',
+                            'code':getattr(self,'codigo_nao_viva','not_alive')}
         before={}
         if operation=='split':
             original=self.features[dataset].pop(body['id']); before[body['id']]=original; created=[]
@@ -621,8 +628,19 @@ class Handler(BaseHTTPRequestHandler):
             found=estado.lineage.get(q.get('id'))
             successors=[{'operation':found['operation'],'successors':[{'id':s,'alive':True} for s in found['successors']],
                          'actor':USER,'at':'2026-10-13T12:00:00Z','reason':found['reason']}] if found else []
-            return self._send(200,{'predecessors':[],'successors':successors})
-        if key==('POST','lineage') and len(rest)==2: return self._send(*estado.lineage_op(rest[1],body))
+            # `alive` e `deprecated` como o serviço real (lineage_ops.rs, Side::Both).
+            alive=q.get('id') in estado.features.get(q.get('dataset'),{})
+            return self._send(200,{'feature':{'dataset':q.get('dataset'),'id':q.get('id')},'alive':alive,'deprecated':bool(found),
+                                   'predecessors':[],'successors':successors})
+        if key==('POST','lineage') and len(rest)==2:
+            answer=estado.lineage_op(rest[1],body)
+            if answer[0]==200 and getattr(estado,'cair_linhagem',0):
+                # A queda depois do commit e antes da resposta (o ponto
+                # `antes_de_responder` do serviço real): grava e fecha a conexão.
+                estado.cair_linhagem-=1
+                self.close_connection=True
+                return None
+            return self._send(*answer)
         if rest[0]=='sessions' and len(rest)>=2 and rest[1]==estado.sessao and repo==estado.sessao_repo:
             # A sessão do PULL mora no clone (destino): `ours` é o que a
             # atividade gravou e `theirs` o bloco, como o serviço real responde

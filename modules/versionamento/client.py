@@ -30,6 +30,16 @@ REQUEST_REUSED='request_reused'
 # vem em base64 (42,7 MB) pela rota da geometria de um item, um lado por pedido;
 # o repasse do SAP lê até 64 MiB de uma resposta nomeada.
 RESPONSE_BYTES=64*1024*1024
+# Tempo limite do cliente (D7, decisão do chefe da DGEO, 2026-12-05). O POST
+# grava (salvamento, cada parte do salvamento em partes, desfazer, divisão,
+# fusão, resolução de conflito) numa
+# transação interativa do serviço com 5 s de trava e 30 s POR INSTRUÇÃO
+# (controle_acervo versionamento/backend/storage-pg-conn/src/tx.rs,
+# INTERACTIVE_STATEMENT_TIMEOUT), e o repasse do SAP não põe teto: com 30 s no
+# cliente, o lote grande sob carga desistia antes de o serviço terminar e
+# deixava o operador sem saber se gravou. A leitura continua em 30 s.
+READ_TIMEOUT=30
+WRITE_TIMEOUT=120
 REQUEST_REUSED_TEXT=('O serviço recusou o pedido porque o identificador dele já tinha sido usado com outro conteúdo '
                      '(é a proteção contra gravar em dobro). Nada foi gravado. Repita a ação: o plugin manda um '
                      'identificador novo.')
@@ -119,11 +129,14 @@ class Client:
         try: return bool(self._reauth())
         except Exception: return False
 
-    def request_text(self,path,body_text=None,method=None,timeout=30):
-        """Manda `body_text` (JSON já serializado) e devolve o texto da resposta."""
+    def request_text(self,path,body_text=None,method=None,timeout=None):
+        """Manda `body_text` (JSON já serializado) e devolve o texto da resposta.
+        Sem `timeout`, o POST espera WRITE_TIMEOUT e o resto, READ_TIMEOUT (D7)."""
         data=None if body_text is None else body_text.encode('utf-8')
+        verb=method or ('GET' if data is None else 'POST')
+        if timeout is None: timeout=WRITE_TIMEOUT if verb.upper()=='POST' else READ_TIMEOUT
         for attempt in (0,1):
-            request=Request(self.url+path,data=data,method=method or ('GET' if data is None else 'POST'),
+            request=Request(self.url+path,data=data,method=verb,
                             headers=self._headers({'Content-Type':'application/json'}))
             try:
                 with urlopen(request,timeout=timeout) as response:
@@ -164,7 +177,7 @@ class Client:
             request=Request(self.url+path+('&' if '?' in path else '?')+'format=dsgp1',
                             headers=self._headers({'Accept':MEDIA_TYPE,'Accept-Encoding':'gzip'}))
             try:
-                with urlopen(request,timeout=30) as response:
+                with urlopen(request,timeout=READ_TIMEOUT) as response:
                     if response.headers.get_content_type()!=MEDIA_TYPE:
                         raise ServiceError('Tipo de página incompatível com o serviço.')
                     # Uma feição acima do orçamento da página vem sozinha, até o teto anunciado.

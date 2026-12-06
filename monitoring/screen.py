@@ -8,8 +8,9 @@ from qgis.core import (
 from datetime import datetime
 
 from SAP_Operador.timers.timer import Timer
-from SAP_Operador.monitoring.buffer import MonitoringBuffer
+from SAP_Operador.monitoring.buffer import MonitoringBuffer, bufferKey, isServerRefusal, logDiscard
 
+# Base da chave, como em layer.py: a fila é por usuário e atividade (4.5.0).
 BUFFER_KEY = 'productiontools:monitoring:tela:buffer'
 SAMPLE_INTERVAL = 30 * 1000
 FLUSH_SIZE = 5
@@ -24,11 +25,11 @@ class Screen(QtCore.QObject):
     (sem rede), o lote e bufferizado em QSettings e reenviado depois.
     """
 
-    def __init__(self, activityId, sap, qgis=None):
+    def __init__(self, activityId, sap, qgis=None, user=None):
         super(Screen, self).__init__()
         self.activityId = activityId
         self.sap = sap
-        self.buffer = MonitoringBuffer(BUFFER_KEY, qgis)
+        self.buffer = MonitoringBuffer(bufferKey(BUFFER_KEY, user, activityId), qgis)
         self.points = []
         self.hasChangedCanvas = False
         self.cronTimer = Timer()
@@ -82,8 +83,13 @@ class Screen(QtCore.QObject):
             self._send(payload)
             self.points = []
             self.buffer.flush(self._send)
-        except Exception:
-            self.buffer.add(payload)
+        except Exception as error:
+            # Recusa do SAP a este payload: sai com log, sem entrar na fila
+            # (J14/D9); falta de rede: vai para a fila.
+            if isServerRefusal(error):
+                logDiscard(payload, error)
+            else:
+                self.buffer.add(payload)
             self.points = []
 
     def stop(self):

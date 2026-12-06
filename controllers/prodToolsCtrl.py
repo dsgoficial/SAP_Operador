@@ -7,8 +7,9 @@ from SAP_Operador.factories.GUIFactory import GUIFactory
 from SAP_Operador.factories.spatialVerificationFactory import SpatialVerificationFactory
 from SAP_Operador.widgets.pomodoro import Pomodoro
 from SAP_Operador.monitoring.canvas import Canvas
-from SAP_Operador.monitoring.layer import Layer as LayerMonitoring
-from SAP_Operador.monitoring.screen import Screen as ScreenMonitoring
+from SAP_Operador.monitoring.layer import Layer as LayerMonitoring, BUFFER_KEY as LAYER_BUFFER_KEY
+from SAP_Operador.monitoring.screen import Screen as ScreenMonitoring, BUFFER_KEY as SCREEN_BUFFER_KEY
+from SAP_Operador.monitoring import buffer as monitoringBuffer
 
 from qgis.PyQt import QtCore, QtWidgets, sip
 from qgis import core, gui, utils
@@ -229,6 +230,8 @@ class ProdToolsCtrl(QtCore.QObject):
         self.stopMicrocontrole()
         if not self.sapActivity:
             return
+        user = self.microcontroleUser()
+        self.flushPendingMicrocontrole(user)
         monitoringTypes = self.sapActivity.getMonitoringTypes()
         if not monitoringTypes:
             return
@@ -242,16 +245,45 @@ class ProdToolsCtrl(QtCore.QObject):
                     LayerMonitoring(
                         layer,
                         self.sapActivity.getId(),
-                        self.sap.sapApi
+                        self.sap.sapApi,
+                        user
                     )
                 )
         if MONITORAMENTO_TELA in monitoringTypes:
             self.screenMonitoring = ScreenMonitoring(
                 self.sapActivity.getId(),
                 self.sap.sapApi,
-                self.qgis
+                self.qgis,
+                user
             )
             self.screenMonitoring.start()
+
+    def microcontroleUser(self):
+        """O login dono da atividade (o do pacote), ou o do último login desta sessão."""
+        try:
+            user = self.sapActivity.getUserName()
+        except (KeyError, TypeError, AttributeError):
+            user = None
+        if not user:
+            credentials = getattr(self.sap.sapApi, '_loginCredentials', None) or {}
+            user = credentials.get('user')
+        return user
+
+    def flushPendingMicrocontrole(self, user):
+        """Fila do microcontrole (4.5.0): a global de antes da chave por usuário
+        e atividade sai uma vez (enviada ou descartada com log), e as filas das
+        atividades anteriores deste usuário são reenviadas. A fila de outro
+        usuário fica para o login dele."""
+        api = self.sap.sapApi
+        for base, sender in ((LAYER_BUFFER_KEY, api.saveLayerTrack), (SCREEN_BUFFER_KEY, api.saveScreenTrack)):
+            try:
+                monitoringBuffer.migrateLegacyBuffer(base, sender, self.qgis)
+                monitoringBuffer.flushUserBuffers(base, user, sender, self.qgis)
+            except Exception as error:
+                core.QgsMessageLog.logMessage(
+                    'Microcontrole: a fila guardada ({0}) não foi reenviada agora: {1}'.format(base, error),
+                    monitoringBuffer.LOG_TAG, core.Qgis.MessageLevel.Warning
+                )
 
     def stopMicrocontrole(self):
         # Isola cada camada: uma falha ao desconectar (ex.: camada ja destruida)

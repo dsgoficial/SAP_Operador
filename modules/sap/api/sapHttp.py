@@ -15,10 +15,13 @@ class VersioningConflict(Exception):
 
 class SapHttpError(Exception):
     """Recusa do SAP com o status HTTP (`status`): quem chama distingue a rota
-    ausente (404 de servidor anterior) do resto. A mensagem é a do servidor."""
-    def __init__(self, message, status=0):
+    ausente (404 de servidor anterior) do resto. A mensagem é a do servidor.
+    `codigo` é o identificador estável que o SAP põe no corpo (`codigo`), ou
+    None: quem decide pelo caso lê o código, nunca a frase (D8, 4.5.0)."""
+    def __init__(self, message, status=0, codigo=None):
         super().__init__(message)
         self.status = status
+        self.codigo = codigo
 
 
 class SapHttp(ISapApi):
@@ -138,13 +141,23 @@ class SapHttp(ISapApi):
         except Exception:
             return None
 
+    def _serverCode(self, response):
+        """O `codigo` do corpo da resposta do SAP (texto), ou None."""
+        try:
+            codigo = response.json().get('codigo')
+        except Exception:
+            return None
+        return codigo if isinstance(codigo, str) and codigo else None
+
     def checkError(self, response):
+        # SapHttpError com o status também aqui: o microcontrole separa a
+        # recusa do servidor (413) da falha que passa (401, 504) pelo status.
         if response.status_code == 413:
-            raise Exception('Request Entity Too Large!')
+            raise SapHttpError('Request Entity Too Large!', 413)
         if response.status_code == 504:
-            raise Exception('Tempo excedido!')
+            raise SapHttpError('Tempo excedido!', 504)
         if response.status_code == 401:
-            raise Exception('Sessão expirada, faça o login novamente!')
+            raise SapHttpError('Sessão expirada, faça o login novamente!', 401)
         if response.ok:
             return
         if response.status_code == 409:
@@ -165,7 +178,11 @@ class SapHttp(ISapApi):
         message = self._serverMessage(response)
         if response.status_code == 404 and not message:
             raise SapHttpError('Servidor não encontrado!', 404)
-        raise SapHttpError(message or 'Erro {0} no servidor SAP.'.format(response.status_code), response.status_code)
+        raise SapHttpError(
+            message or 'Erro {0} no servidor SAP.'.format(response.status_code),
+            response.status_code,
+            self._serverCode(response)
+        )
 
     def httpPutJson(self, url, postData):
         headers = {
