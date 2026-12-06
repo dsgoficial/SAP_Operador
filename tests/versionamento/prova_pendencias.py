@@ -74,6 +74,16 @@ Os quatro achados que o chefe mandou entrar (2026-12-05):
   apagada, sem rede ela fica guardada, e a ilegível sai com o conteúdo no log;
   a fila antiga do mesmo usuário é reenviada e a de outro usuário fica. O
   anterior tinha uma chave só por máquina.
+
+O Finalizar de clone grande (chefe, 2026-12-06):
+
+- `finalizar_em_andamento`: o diálogo do Finalizar REAL contra um SAP que
+  responde 409 `integracao_em_andamento` (a etapa do finaliza segue no serviço
+  de versionamento), depois 503, depois 201. No 409 a frase do SAP sai como
+  aviso, não erro, e o botão fica habilitado com o nome digitado; no 503 é
+  erro e o botão volta habilitado; o terceiro clique finaliza sem redigitar. O
+  anterior mostrava o 409 como erro e deixava o botão desabilitado até o
+  operador redigitar o nome.
 """
 import json
 import threading
@@ -84,7 +94,8 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 SCENARIOS=('fila_vazia','estatistica_regras','finalizar_sem_salvar','microcontrole_fila','tempo_limite','caminho_longo',
-           'troca_de_atividade','linhagem_depois_da_queda','linhagem_servico_antigo','microcontrole_chave','sessao_pendente_por_data')
+           'troca_de_atividade','linhagem_depois_da_queda','linhagem_servico_antigo','microcontrole_chave','sessao_pendente_por_data',
+           'finalizar_em_andamento')
 
 COBTER='cobter_massa_dagua_a'
 
@@ -884,3 +895,67 @@ def sessao_pendente_por_data(c):
                     sessao==esperada,(sessao,lidas))
     finally:
         server.shutdown(); server.server_close()
+
+
+# O Finalizar cuja integração continua no servidor (chefe, 2026-12-06) ---------------
+
+def finalizar_em_andamento(c):
+    from qgis.PyQt import QtWidgets
+    from SAP_Operador.modules.sap.widgets.endActivityDialog import EndActivityDialog
+    sf=c.servidor_falso
+    original=sf.Handler._route
+    frase=('A preparação do pull desta finalização leva mais que 25 s no serviço de versionamento (tarefa t-1, 40%). '
+           'A integração continua no servidor; clique em Finalizar de novo em alguns instantes.')
+    respostas=[
+        (409,{'version':'3.56.0','success':False,'message':frase,'codigo':'integracao_em_andamento',
+              'dados':{'etapa':'pull_preparo','job_id':'t-1','repo_id':'r-1','estado_da_tarefa':'running','progresso':'40%'}}),
+        (503,{'version':'3.56.0','success':False,'message':'O serviço de versionamento não respondeu.','dados':None}),
+        (201,{'version':'3.56.0','success':True,'message':'Atividade finalizada com sucesso','dados':None}),
+    ]
+    finalizas=[]
+
+    def route(self,method):
+        path=urlsplit(self.path).path
+        if path=='/api/distribuicao/finaliza' and method=='POST':
+            corpo=self._body()
+            with self.estado.lock:
+                self.estado.pedidos.append({'method':method,'path':path,'query':{},'body':corpo})
+                finalizas.append(corpo)
+                status,payload=respostas[min(len(finalizas),len(respostas))-1]
+            return self._send(status,payload)
+        return original(self,method)
+    sf.Handler._route=route
+    try:
+        c.sap.getActivity()
+        dialogo=EndActivityDialog(c.sap,False,1)
+        nome=c.sap.getUserName().lower()
+        dialogo.nameLe.setText(nome)
+        dialogo.updateEndButton()
+        c.check('Finalizar: com o nome digitado, o botão habilita',dialogo.endBtn.isEnabled())
+
+        def clicar():
+            n=len(c.log['mensagens'])
+            dialogo.endBtn.click()
+            esperar_eventos()
+            return mensagens(c,n)
+
+        msgs=clicar()
+        avisos=[m for m in msgs if m['tipo']=='warning' and 'A integração continua no servidor' in m['texto']]
+        c.check('409 integracao_em_andamento: a frase do SAP como AVISO, e nenhum erro',
+                len(finalizas)==1 and len(avisos)==1 and not [m for m in msgs if m['tipo']=='critical'],(finalizas,msgs))
+        c.check('409 integracao_em_andamento: o botão fica habilitado, com o nome digitado, e o diálogo aberto',
+                dialogo.endBtn.isEnabled() and dialogo.nameLe.text()==nome and dialogo.result()!=QtWidgets.QDialog.DialogCode.Accepted,
+                (dialogo.endBtn.isEnabled(),dialogo.nameLe.text(),dialogo.result()))
+
+        msgs=clicar()
+        erros=[m for m in msgs if m['tipo']=='critical' and 'não respondeu' in m['texto']]
+        c.check('503: tenta de novo sem redigitar; é erro, e o botão volta habilitado',
+                len(finalizas)==2 and len(erros)==1 and dialogo.endBtn.isEnabled() and dialogo.nameLe.text()==nome,
+                (finalizas,msgs,dialogo.endBtn.isEnabled()))
+
+        msgs=clicar()
+        c.check('201: o terceiro clique finaliza e o diálogo fecha aceito, sem mensagem',
+                len(finalizas)==3 and dialogo.result()==QtWidgets.QDialog.DialogCode.Accepted and not msgs,
+                (finalizas,msgs,dialogo.result()))
+    finally:
+        sf.Handler._route=original

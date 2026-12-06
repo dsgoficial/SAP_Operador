@@ -2,6 +2,11 @@ from qgis.PyQt import QtWidgets, uic, QtGui, QtCore
 import os
 from SAP_Operador.modules.sap.widgets.sapDialog import SapDialog
 
+# O 409 do `finaliza` cuja etapa passou do teto e segue no serviço de
+# versionamento (SAP 3.0, decisão do chefe de 2026-12-06): `codigo` do corpo,
+# levado pelo `SapHttpError`.
+INTEGRACAO_EM_ANDAMENTO = 'integracao_em_andamento'
+
 class EndActivityDialog(SapDialog):
 
     def __init__(self, controller=None, activeObs=False, stepTypeId=None):
@@ -69,6 +74,14 @@ class EndActivityDialog(SapDialog):
             self.accept()
         except Exception as e:
             QtWidgets.QApplication.restoreOverrideCursor()
+            # O botão volta habilitado, com o nome digitado: o operador tenta de
+            # novo sem redigitar (antes ficava desabilitado até redigitar).
+            self.updateEndButton()
+            if getattr(e, 'codigo', None) == INTEGRACAO_EM_ANDAMENTO:
+                # A integração continua no servidor (409 do SAP): não falhou,
+                # e o Finalizar seguinte confere a mesma tarefa.
+                self.showWarningMessageBox('Aviso', str(e))
+                return
             self.showErrorMessageBox('Erro', str(e))
 
     def clear(self):
