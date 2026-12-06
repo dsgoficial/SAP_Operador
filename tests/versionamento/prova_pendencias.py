@@ -78,8 +78,9 @@ Os quatro achados que o chefe mandou entrar (2026-12-05):
 O Finalizar de clone grande (chefe, 2026-12-06):
 
 - `finalizar_em_andamento`: o diálogo do Finalizar REAL contra um SAP que
-  responde 409 `integracao_em_andamento` (a etapa do finaliza segue no serviço
-  de versionamento), depois 503, depois 201. No 409 a frase do SAP sai como
+  responde 409 `recusa_versionamento` (o serviço recusou a tarefa; até
+  2026-12-06 era o 409 de andamento, que agora a camada HTTP repete sozinha,
+  em `prova_andamento.py`), depois 503, depois 201. No 409 a frase do SAP sai como
   aviso, não erro, e o botão fica habilitado com o nome digitado; no 503 é
   erro e o botão volta habilitado; o terceiro clique finaliza sem redigitar. O
   anterior mostrava o 409 como erro e deixava o botão desabilitado até o
@@ -89,8 +90,9 @@ O Atualizar com o bloco de clone grande (obra retomável 2, 2026-12-06):
 
 - `atualizar_em_andamento`: o "Atualizar com o bloco" REAL (o painel do
   versionamento e o "Atualizar com o bloco antes" da prévia de conflitos)
-  contra um SAP que responde 409 `integracao_em_andamento` (a etapa do pull
-  segue no serviço, ou a finalização da atividade está em andamento), depois
+  contra um SAP que responde 409 `recusa_versionamento` (o serviço recusou a
+  etapa do pull) ou `operacao_em_andamento` da operação `finaliza` (a
+  finalização da atividade está em andamento, e o atualizar não a repete), depois
   200. No 409 a frase do SAP sai como AVISO (âmbar no painel, caixa de aviso
   na prévia), sem o prefixo "O clone não foi atualizado", sem erro e sem tela
   de conflitos; o clique seguinte atualiza. O anterior mostrava o 409 como
@@ -915,11 +917,11 @@ def finalizar_em_andamento(c):
     from SAP_Operador.modules.sap.widgets.endActivityDialog import EndActivityDialog
     sf=c.servidor_falso
     original=sf.Handler._route
-    frase=('A preparação do pull desta finalização leva mais que 25 s no serviço de versionamento (tarefa t-1, 40%). '
-           'A integração continua no servidor; clique em Finalizar de novo em alguns instantes.')
+    frase=('A preparação do pull desta finalização falhou no serviço de versionamento: a sessão envelheceu '
+           '(stale_generation). Clique em Finalizar de novo.')
     respostas=[
-        (409,{'version':'3.56.0','success':False,'message':frase,'codigo':'integracao_em_andamento',
-              'dados':{'etapa':'pull_preparo','job_id':'t-1','repo_id':'r-1','estado_da_tarefa':'running','progresso':'40%'}}),
+        (409,{'version':'3.56.0','success':False,'message':frase,'codigo':'recusa_versionamento',
+              'dados':{'codigo_servico':'stale_generation','job_id':'t-1'}}),
         (503,{'version':'3.56.0','success':False,'message':'O serviço de versionamento não respondeu.','dados':None}),
         (201,{'version':'3.56.0','success':True,'message':'Atividade finalizada com sucesso','dados':None}),
     ]
@@ -951,10 +953,10 @@ def finalizar_em_andamento(c):
             return mensagens(c,n)
 
         msgs=clicar()
-        avisos=[m for m in msgs if m['tipo']=='warning' and 'A integração continua no servidor' in m['texto']]
-        c.check('409 integracao_em_andamento: a frase do SAP como AVISO, e nenhum erro',
+        avisos=[m for m in msgs if m['tipo']=='warning' and m['texto']==frase]
+        c.check('409 recusa_versionamento: a frase do SAP como AVISO, e nenhum erro',
                 len(finalizas)==1 and len(avisos)==1 and not [m for m in msgs if m['tipo']=='critical'],(finalizas,msgs))
-        c.check('409 integracao_em_andamento: o botão fica habilitado, com o nome digitado, e o diálogo aberto',
+        c.check('409 recusa_versionamento: o botão fica habilitado, com o nome digitado, e o diálogo aberto',
                 dialogo.endBtn.isEnabled() and dialogo.nameLe.text()==nome and dialogo.result()!=QtWidgets.QDialog.DialogCode.Accepted,
                 (dialogo.endBtn.isEnabled(),dialogo.nameLe.text(),dialogo.result()))
 
@@ -979,8 +981,8 @@ def atualizar_em_andamento(c):
     from SAP_Operador.modules.versionamento.conflitos import atividade
     sf=c.servidor_falso
     original=sf.Handler._route
-    frase_pull=('A preparação do pull desta atualização leva mais que 25 s no serviço de versionamento (tarefa t-2, 40%). '
-                'A atualização continua no servidor; clique em Atualizar com o bloco de novo em alguns instantes.')
+    frase_pull=('A preparação do pull desta atualização falhou no serviço de versionamento: a sessão envelheceu '
+                '(stale_generation). Clique em Atualizar com o bloco de novo.')
     frase_merge=('A finalização desta atividade continua no servidor (etapa merge_preparo, tarefa t-3): o clone não se '
                  'atualiza enquanto ela não termina. Clique em Finalizar de novo para concluí-la. Nada foi alterado.')
     fila=[]
@@ -993,8 +995,12 @@ def atualizar_em_andamento(c):
                 self.estado.pedidos.append({'method':method,'path':path,'query':{},'body':None})
                 atualizacoes.append(path)
                 frase,etapa=fila.pop(0)
-            return self._send(409,{'version':'3.56.0','success':False,'message':frase,'codigo':'integracao_em_andamento',
-                                   'dados':{'etapa':etapa,'job_id':'t-2','repo_id':'r-1'}})
+            # A recusa do pull, ou o andamento do FINALIZA (não se repete no atualizar).
+            andando=etapa=='merge_preparo'
+            return self._send(409,{'version':'3.56.0','success':False,'message':frase,
+                                   'codigo':'operacao_em_andamento' if andando else 'recusa_versionamento',
+                                   'dados':{'operacao':'finaliza','etapa':etapa,'etapa_numero':3,'etapas_total':4,'job_id':'t-2',
+                                            'repo_id':'r-1'} if andando else {'codigo_servico':'stale_generation','job_id':'t-2'}})
         if path.startswith('/api/versionamento/atividade/') and path.endswith('/atualizar') and method=='POST':
             atualizacoes.append(path)
         return original(self,method)
