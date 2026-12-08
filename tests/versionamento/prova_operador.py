@@ -43,6 +43,19 @@ a pasta-mãe dela como terceiro argumento):
   no projeto reaberto ela espera o fim do evento (depois do novo login); a
   falha vai ao log; o painel do login confere a atualização antes de pedir a
   atividade. O anterior pedia o `/plugin_path` sem token e engolia o 401.
+- `edicao` (4.6.0, decisão do chefe da DGEO de 2026-12-07, "Botão na
+  atividade"): na atividade de Edição (`tipo_fase_id` 4) em execução o painel
+  tem a seção "Ferramentas de Edição:" com "Gerar carta" e "Ferramentas de
+  edição", e fora dela (outra fase, só para ver, aberta por outro plugin) não.
+  O carregamento não importa a Ferramentas. Sem ela, desativada ou sem o
+  contrato, o botão diz o que falta com a versão mínima e onde obter; com a
+  Ferramentas falsa no `qgis.utils.plugins`, "Gerar carta" registra a conexão
+  do versionamento antes e manda a sessão (servidor, token como função, novo
+  login, usuário), o lote (`lote_id`) e as folhas do `metadado_edicao` sem
+  repetição e sem a versão sem uuid; o `avisado` não repete a mensagem, a falha
+  da Ferramentas vira mensagem, e "Ferramentas de edição" chama a barra. O
+  anterior não tem a seção nem os métodos: `canUseEditionTools` falta e o
+  cenário para no primeiro check.
 """
 import http.server
 import inspect
@@ -122,7 +135,7 @@ def main():
 
     scenarios={
         'reportar':reportar,'grade':grade,'insumos':insumos,'ferramentas':ferramentas,
-        'microcontrole':microcontrole,'atualizador':atualizador,
+        'microcontrole':microcontrole,'atualizador':atualizador,'edicao':edicao,
     }
     if SCENARIO not in scenarios:
         raise SystemExit('Cenário desconhecido: '+SCENARIO)
@@ -618,6 +631,177 @@ def atualizador(iface):
                                  prodToolsSettings=Settings(),toolFactoryDsgTools=Recorder('tools'))
     resultado=dock.loadDockWidget()
     check('com atualização, o painel não pede a atividade',resultado is None and pedidas==[],pedidas)
+
+
+# edicao ---------------------------------------------------------------------------
+
+def edicao(iface):
+    import qgis.utils
+    METADADO=[
+        {'versao_id':1,'uuid_versao':'uuid-A','nome_produto':'Foz Oeste','versao':'1','produto_id':10,
+         'mi':'2833-1','inom':'SG-22-V-C-II-1','palavras_chave':[]},
+        {'versao_id':1,'uuid_versao':'uuid-A','nome_produto':'Foz Oeste','versao':'1','produto_id':10,
+         'mi':'2833-1','inom':'SG-22-V-C-II-1','palavras_chave':[]},
+        {'versao_id':3,'uuid_versao':'uuid-C','nome_produto':'Foz Sul','versao':'1','produto_id':12,
+         'mi':'2833-3','inom':'SG-22-V-C-II-3','palavras_chave':[]},
+        {'versao_id':4,'uuid_versao':None,'nome_produto':'Sem uuid','versao':'1','produto_id':13,
+         'mi':'2833-4','inom':'SG-22-V-C-II-4','palavras_chave':[]},
+    ]
+
+    def faseDeEdicao(dados):
+        # Como o SAP 3.0 manda na fase de Edição (distribuicao_ctrl.js, dadosProducao).
+        dados['atividade']['tipo_fase_id']=4
+        dados['atividade']['metadado_edicao']=[dict(m) for m in METADADO]
+        return dados
+
+    ctrl,sap,estado,project,servidor_falso=logado(iface,faseDeEdicao)
+    check('o carregamento do plugin não importa a Ferramentas de Edição',
+          not any(n=='ferramentas_edicao' or n.startswith('ferramentas_edicao.') for n in sys.modules),
+          sorted(n for n in sys.modules if n.startswith('ferramentas_edicao'))[:5])
+    check('atividade de Edição em execução do próprio operador',ctrl.canUseEditionTools(),None)
+
+    # A seção no painel, montado pelo diretor de verdade (o builder só registra as
+    # seções: o `loadDockWidget` pede a barra de estilos, que este controlador sem
+    # o `main.py` não tem).
+    from SAP_Operador.factories.productionToolsDirector import ProductionToolsDirector
+
+    class BuilderDaProva:
+        def __init__(self): self.secoes={}
+        def setController(self,controller): pass
+        def addActivityWidget(self,nome,widget): self.secoes[nome]=widget
+        def addLine(self): pass
+        def addLineageLabel(self,lineage): pass
+        def setShortcutDescription(self,description): pass
+        def addPomodoro(self,pomodoro): pass
+
+    def secoesDoPainel():
+        builder=BuilderDaProva()
+        ProductionToolsDirector().constructRemoteProductionToolsDock(builder,ctrl,sap)
+        return builder.secoes
+
+    secao=secoesDoPainel().get('Ferramentas de Edição:')
+    check('na Edição o painel tem "Gerar carta" e "Ferramentas de edição"',
+          secao is not None and secao.chartBtn.text()=='Gerar carta' and secao.toolsBtn.text()=='Ferramentas de edição',
+          None if secao is None else [secao.chartBtn.text(),secao.toolsBtn.text()])
+
+    # Fora dela, não: só para ver, aberta por outro plugin, outra fase.
+    ctrl.externalSession={'servidor':'http://x.invalid','token':'t','reautenticar':None,'somente_leitura':True}
+    soVer=ctrl.canUseEditionTools()
+    ctrl.externalSession={'servidor':'http://x.invalid','token':'t','reautenticar':None,'somente_leitura':False}
+    outroPlugin=ctrl.canUseEditionTools()
+    ctrl.externalSession=None
+    check('só para ver ou aberta por outro plugin, sem a seção',soVer is False and outroPlugin is False,(soVer,outroPlugin))
+
+    from SAP_Operador.factories.activityWidgetFactory import ActivityWidgetFactory
+    widget=ActivityWidgetFactory().makeEditionToolsWidget(controller=ctrl)
+
+    def mensagens(antes):
+        return log['mensagens'][antes:]
+
+    # Sem a Ferramentas instalada; instalada e desativada; anterior ao contrato.
+    plugins=qgis.utils.plugins
+    plugins.pop('ferramentas_edicao',None)
+    qgis.utils.available_plugins=[]
+    resposta=ctrl.openEditionChart(widget)
+    check('sem a Ferramentas: diz que falta, a versão mínima e onde obter',
+          resposta['ok'] is False and 'não está instalada' in resposta['mensagem'] and '2.6.0' in resposta['mensagem']
+          and 'github.com/dsgoficial/ferramentas_edicao' in resposta['mensagem'],resposta)
+    antes=len(log['mensagens'])
+    widget.chartBtn.click()
+    check('o clique mostra o motivo numa janela de erro',
+          [m['tipo'] for m in mensagens(antes)]==['critical'] and 'não está instalada' in mensagens(antes)[0]['texto'],
+          mensagens(antes))
+    qgis.utils.available_plugins=['ferramentas_edicao']
+    resposta=ctrl.showEditionTools(widget)
+    check('instalada e desativada: manda ativar',resposta['ok'] is False and 'desativada' in resposta['mensagem'],resposta)
+
+    class FerramentasAntiga:
+        plugin_dir=''
+    plugins['ferramentas_edicao']=FerramentasAntiga()
+    resposta=ctrl.openEditionChart(widget)
+    check('Ferramentas sem o contrato: pede a 2.6.0',
+          resposta['ok'] is False and 'não tem a integração' in resposta['mensagem'] and '2.6.0' in resposta['mensagem'],resposta)
+
+    # A Ferramentas com o contrato 1 (falsa): o que chega a ela.
+    from SAP_Operador.modules.versionamento import provider as versioning
+    from SAP_Operador.modules.versionamento.client import service_base
+    base=service_base(sap.sapApi.getServer())
+
+    class FerramentasNova:
+        INTEGRACAO_SAP_OPERADOR=1
+
+        def __init__(self):
+            self.cartas=[]; self.barras=[]; self.retorno={'ok':True,'mensagem':'','avisado':False}; self.falhar=False
+
+        def abrirCartaDaAtividade(self,sessao,lote,folhas,parent=None):
+            self.cartas.append({'sessao':sessao,'lote':lote,'folhas':folhas,'parent':parent,
+                                'conexao':versioning.connection_for(base) is not None})
+            if self.falhar: raise RuntimeError('quebrou de propósito')
+            return dict(self.retorno)
+
+        def mostrarFerramentasDeEdicao(self,parent=None):
+            self.barras.append(parent)
+            return {'ok':True,'mensagem':'Barra aberta.','avisado':True}
+
+    nova=FerramentasNova()
+    plugins['ferramentas_edicao']=nova
+    with versioning._connections_lock:
+        versioning._connections.clear()
+    resposta=ctrl.openEditionChart(widget)
+    check('Gerar carta chama a Ferramentas uma vez e responde ok',resposta['ok'] is True and len(nova.cartas)==1,resposta)
+    carta=nova.cartas[-1]
+    sessao=carta['sessao']
+    check('a sessão: servidor do login, token como função, novo login e usuário',
+          sessao['servidor']==sap.sapApi.getServer() and callable(sessao['token']) and sessao['token']()==estado.token
+          and callable(sessao['reautenticar']) and sessao['usuario']==servidor_falso.USER,
+          {k:(v if isinstance(v,str) else type(v).__name__) for k,v in sessao.items()})
+    check('o lote da atividade (lote_id do pacote)',carta['lote']=={'id':12,'nome':'Lote teste','projeto':'Projeto teste'},
+          carta['lote'])
+    check('as folhas do metadado_edicao, sem repetição e sem a versão sem uuid',
+          [f['uuid_versao'] for f in carta['folhas']]==['uuid-A','uuid-C'] and carta['folhas'][0]['mi']=='2833-1',
+          carta['folhas'])
+    check('a conexão do versionamento existe quando a Ferramentas é chamada',carta['conexao'] is True,None)
+    check('o widget vai como parent',carta['parent'] is widget,None)
+
+    antes=len(log['mensagens'])
+    nova.retorno={'ok':False,'mensagem':'A Ferramentas já disse.','avisado':True}
+    widget.chartBtn.click()
+    check('avisado: o painel não repete a mensagem',mensagens(antes)==[],mensagens(antes))
+    nova.falhar=True
+    antes=len(log['mensagens'])
+    widget.chartBtn.click()
+    check('a falha da Ferramentas vira mensagem e não derruba o painel',
+          len(mensagens(antes))==1 and 'quebrou de propósito' in mensagens(antes)[0]['texto'],mensagens(antes))
+    nova.falhar=False
+    widget.toolsBtn.click()
+    check('Ferramentas de edição chama a barra da Ferramentas',nova.barras==[widget],len(nova.barras))
+
+    # Pacote sem lote_id e sem folha: o motivo, sem chamar a Ferramentas.
+    chamadas=len(nova.cartas)
+    estado.lote_id=None
+    ctrl.sapActivity=sap.getActivity()
+    semLote=ctrl.openEditionChart(widget)
+    estado.lote_id=12
+
+    def semFolha(dados):
+        dados=faseDeEdicao(dados); dados['atividade']['metadado_edicao']=[]; return dados
+    estado.ajuste=semFolha
+    ctrl.sapActivity=sap.getActivity()
+    vazia=ctrl.openEditionChart(widget)
+    check('sem lote_id ou sem folha: o motivo, sem chamar a Ferramentas',
+          semLote['ok'] is False and 'lote_id' in semLote['mensagem'] and vazia['ok'] is False
+          and 'metadado_edicao' in vazia['mensagem'] and len(nova.cartas)==chamadas,(semLote,vazia))
+
+    # Outra fase: a seção some.
+    def faseDeExtracao(dados):
+        dados['atividade']['tipo_fase_id']=1
+        return dados
+    estado.ajuste=faseDeExtracao
+    ctrl.sapActivity=sap.getActivity()
+    outra=ActivityWidgetFactory().makeEditionToolsWidget(controller=ctrl)
+    check('fora da Edição a seção não aparece',outra.hasData() is False and ctrl.canUseEditionTools() is False
+          and 'Ferramentas de Edição:' not in secoesDoPainel(),None)
+    plugins.pop('ferramentas_edicao',None)
 
 
 if __name__=='__main__':

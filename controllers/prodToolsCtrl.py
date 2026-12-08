@@ -163,9 +163,6 @@ class ProdToolsCtrl(QtCore.QObject):
     def getLot(self):
         return self.sapActivity.getLot()
 
-    def getBlock(self):
-        return self.sapActivity.getBlock()
-
     def getProductType(self):
         return self.sapActivity.getProductType()
 

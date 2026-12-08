@@ -86,10 +86,10 @@ O Finalizar de clone grande (chefe, 2026-12-06):
   anterior mostrava o 409 como erro e deixava o botão desabilitado até o
   operador redigitar o nome.
 
-O Atualizar com o bloco de clone grande (obra retomável 2, 2026-12-06):
+O Atualizar com o lote de clone grande (obra retomável 2, 2026-12-06):
 
-- `atualizar_em_andamento`: o "Atualizar com o bloco" REAL (o painel do
-  versionamento e o "Atualizar com o bloco antes" da prévia de conflitos)
+- `atualizar_em_andamento`: o "Atualizar com o lote" REAL (o painel do
+  versionamento e o "Atualizar com o lote antes" da prévia de conflitos)
   contra um SAP que responde 409 `recusa_versionamento` (o serviço recusou a
   etapa do pull) ou `operacao_em_andamento` da operação `finaliza` (a
   finalização da atividade está em andamento, e o atualizar não a repete), depois
@@ -895,8 +895,8 @@ def sessao_pendente_por_data(c):
     server,url=servidor(responder)
     try:
         client=Client(url+'/api/versionamento/servico',token='tok-prova')
-        linhas=[{'id':nova,'mode':'pull','state':'prepared','source_id':'bloco','target_id':'clone','prepared_at':'2026-12-05T21:10:00.500Z'},
-                {'id':velha,'mode':'pull','state':'prepared','source_id':'bloco','target_id':'clone','prepared_at':'2026-12-05T20:55:00.100Z'}]
+        linhas=[{'id':nova,'mode':'pull','state':'prepared','source_id':'lote','target_id':'clone','prepared_at':'2026-12-05T21:10:00.500Z'},
+                {'id':velha,'mode':'pull','state':'prepared','source_id':'lote','target_id':'clone','prepared_at':'2026-12-05T20:55:00.100Z'}]
         casos=(('com prepared_at (serviço novo)',linhas,nova),
                ('sem prepared_at (serviço anterior): a ordem da listagem de trás para frente',
                 [{k:v for k,v in l.items() if k!='prepared_at'} for l in linhas],velha))
@@ -974,7 +974,7 @@ def finalizar_em_andamento(c):
         sf.Handler._route=original
 
 
-# O Atualizar com o bloco cuja etapa continua no servidor (obra retomável 2, 2026-12-06)
+# O Atualizar com o lote cuja etapa continua no servidor (obra retomável 2, 2026-12-06)
 
 def atualizar_em_andamento(c):
     from SAP_Operador.modules.versionamento import painel
@@ -982,7 +982,7 @@ def atualizar_em_andamento(c):
     sf=c.servidor_falso
     original=sf.Handler._route
     frase_pull=('A preparação do pull desta atualização falhou no serviço de versionamento: a sessão envelheceu '
-                '(stale_generation). Clique em Atualizar com o bloco de novo.')
+                '(stale_generation). Clique em Atualizar com o lote de novo.')
     frase_merge=('A finalização desta atividade continua no servidor (etapa merge_preparo, tarefa t-3): o clone não se '
                  'atualiza enquanto ela não termina. Clique em Finalizar de novo para concluí-la. Nada foi alterado.')
     fila=[]
@@ -1036,7 +1036,7 @@ def atualizar_em_andamento(c):
                 panel.notice.text().startswith('Clone atualizado') and '#176e69' in panel.notice.styleSheet(),
                 (resposta,panel.notice.text(),panel.notice.styleSheet()))
 
-        # "Atualizar com o bloco antes", da prévia de conflitos do Finalizar.
+        # "Atualizar com o lote antes", da prévia de conflitos do Finalizar.
         c.estado.previa={'conflicts':1,'features':1,'by_kind':{'concurrent_update':1},
                          'by_class':{COBTER:{'features':1,'conflicts':1}},'mode':'pull'}
         realExec=atividade.PreviewDialog.exec

@@ -7,7 +7,7 @@ e o lado renumerado em `renumbered.side`, como o `both_renumbers` do item, pela
 capacidade `resolve_both_side`; as identidades de `ambas_fora` respondem 409
 `selection`, as duas inclusões fora da seleção do destino) e recusa as identidades de `recusar_resolve`; `GET .../decisions`; as rotas do
 SAP `atividade/:id/previa_conflitos`, `divergencia`, `sessao/decisoes`,
-`sessao/cursor`, `sessao/itens/:classe/:dsg_id/revisao` e `bloco/:id/presenca`
+`sessao/cursor`, `sessao/itens/:classe/:dsg_id/revisao` e `lote/:id/presenca`
 (rota ausente: 404, como o servidor anterior); e o recibo do salvamento
 `GET /repos/{repo}/saves/{request_id}` com a capability `save_receipt_read`.
 
@@ -173,10 +173,10 @@ class Estado:
         self.token='tok-'+uuid.uuid4().hex
         self.lock=threading.RLock()
         self.pedidos=[]
-        self.bloco=_id(); self.atividade=_id(); self.sessao='sessao-'+uuid.uuid4().hex[:8]
+        self.lote=_id(); self.atividade=_id(); self.sessao='sessao-'+uuid.uuid4().hex[:8]
         # Onde a sessão do conflito mora, como o SAP diz no `repo_id` do 409
         # (ciclo_atividade.js): o pai no merge, o próprio clone no pull.
-        self.sessao_repo=self.bloco
+        self.sessao_repo=self.lote
         self.generation=10
         self.specs={
             'cobter_massa_dagua_a':{'name':'cobter_massa_dagua_a','geometry_type':'Polygon','srid':4674,'z':False,'fields':[
@@ -215,12 +215,12 @@ class Estado:
         base={'id':self.f1,'properties':{'nome':'Lago A','tipo_massa_dagua':1,'subfase_id':7},'geometry':square(-51.0,-30.0)}
         self.items=[{'dataset':'cobter_massa_dagua_a','feature_id':self.f1,'status':'conflict',
                      'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],'base':base,
-                     'ours':dict(copy.deepcopy(base),properties=dict(base['properties'],nome='Lago A do bloco')),
+                     'ours':dict(copy.deepcopy(base),properties=dict(base['properties'],nome='Lago A do lote')),
                      'theirs':dict(copy.deepcopy(base),properties=dict(base['properties'],nome='Lago A da atividade')),'result':None}]
         self.decisoes=[]; self.resolucoes_recusadas=[]; self.linhagens_recusadas=[]; self.finalizacoes=[]; self.microcontrole=[]
         # Ajuste do pacote antes de responder (variantes de tipo e de campos).
         self.ajuste=None
-        # "Atualizar com o bloco" (POST /api/versionamento/atividade/:id/atualizar,
+        # "Atualizar com o lote" (POST /api/versionamento/atividade/:id/atualizar,
         # ciclo_atividade.js `atualizar`): cada pedido fica em `atualizacoes`; com
         # item em conflito e a sessão no clone, 409 como o `finaliza`; sem, o pull
         # aplica `pull_mudancas` ({dataset: {id: feição}}) e sobe a geração.
@@ -247,6 +247,9 @@ class Estado:
         self.recusar_resolve=set()
         # Rotas do SAP sob /api/versionamento: None (ou False) responde 404, como o servidor anterior.
         self.previa=None; self.divergencia=None; self.presenca=None; self.rotas_sessao_sap=True
+        # O lote da atividade no pacote (`atividade.lote_id`), que a presença no lote usa;
+        # None tira a chave do pacote.
+        self.lote_id=12
         self.divergencias_pedidas=0; self.previas_pedidas=0; self.itens_sap=0
         # Recibo do salvamento (`GET /repos/{repo}/saves/{request_id}`, capability
         # `save_receipt_read`): `com_recibo` declara a capability; `so_recibo` faz a
@@ -307,7 +310,7 @@ class Estado:
         atividade={
             'id':101,'unidade_trabalho_id':55,'etapa_id':9,'tipo_etapa_id':1,'subfase_id':7,'tipo_fase_id':1,
             'nome':'Aquisição de hidrografia','unidade_trabalho':'UT-TESTE-1','projeto':'Projeto teste','lote':'Lote teste',
-            'bloco':'Bloco teste','subtipo_produto':'Carta topográfica','denominador_escala':25000,
+            'subtipo_produto':'Carta topográfica','denominador_escala':25000,
             'geom':'SRID=4674;POLYGON((-51.02 -30.02,-50.9 -30.02,-50.9 -29.95,-51.02 -29.95,-51.02 -30.02))',
             'dado_producao':{'tipo_dado_producao_id':4 if self.modo=='versionado' else 2},
             'camadas':[{'schema':'edgv','nome':'cobter_massa_dagua_a','documentacao':'https://exemplo.invalid/doc/cobter'},
@@ -324,11 +327,14 @@ class Estado:
                         'tipo_insumo_id':3,'caminho_padrao':None}],'fme':[],'monitoramento':[1],'linhagem':[],
             'atalhos':[],'colunas_ocultas':[],'requisitos':[],'observacao_atividade':None,
         }
+        if getattr(self,'lote_id',None) is not None: atividade['lote_id']=self.lote_id
         dados={'login':USER,'usuario_uuid':str(uuid.UUID(int=1)),'atividade':atividade}
         if self.modo=='versionado':
-            dados['versionamento']={'repo_id':self.atividade,'servico':SERVICE,'papel':'atividade',
+            # `papel`: 'atividade' nas atividades do lote; a prova da integração do lote
+            # (prova_andamento.py, `atualizar_com_a_base`) põe 'integracao', como o
+            # SAP 3.0 faz na atividade de etapa 6 (`completarPacote`).
+            dados['versionamento']={'repo_id':self.atividade,'servico':SERVICE,'papel':getattr(self,'papel',None) or 'atividade',
                                     'datasets':[{'schema':'edgv','nome':n,'dataset':n} for n in self.specs]}
-            if getattr(self,'bloco_id',None) is not None: dados['versionamento']['bloco_id']=self.bloco_id
         else:
             # Tipo 2 de um servidor antigo: banco de produção fictício (domínio
             # reservado .invalid) e a credencial efêmera.
@@ -536,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not estado.rota_sessao:
                     return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
                 return self._send(200,{'version':'3.32.0','success':True,'message':'ok','dados':estado.sessao_guardada})
-            if path.startswith('/api/versionamento/atividade/') or path.startswith('/api/versionamento/bloco/'):
+            if path.startswith('/api/versionamento/atividade/') or path.startswith('/api/versionamento/lote/'):
                 found=self._conflitos_sap(method,path,body)
                 if found is not None: return found
             if path.startswith('/api/microcontrole/'):
@@ -552,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
         estado=self.estado; parts=path.strip('/').split('/')[2:]  # depois de api/versionamento
         envelope=lambda dados:self._send(200,{'version':'3.56.0','success':True,'message':'ok','dados':dados}) or True
         ausente=lambda:self._send(404,{'message':'Rota ausente no servidor falso: '+path}) or True
-        if parts[0]=='bloco' and parts[2:]==['presenca'] and method=='GET':
+        if parts[0]=='lote' and parts[2:]==['presenca'] and method=='GET':
             return envelope(estado.presenca) if estado.presenca is not None else ausente()
         if parts[0]!='atividade' or len(parts)<3: return None
         rest=parts[2:]
@@ -603,9 +609,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts[0]!='repos' or len(parts)<3:
             return self._send(404,{'error':'Rota ausente.'})
         repo=parts[1]; rest=parts[2:]
-        if repo not in (estado.atividade,estado.bloco):
+        if repo not in (estado.atividade,estado.lote):
             return self._send(403,{'error':'Repositório fora do alcance do operador.'})
-        if repo==estado.bloco and rest[0]!='sessions':
+        if repo==estado.lote and rest[0]!='sessions':
             return self._send(403,{'error':'O operador só lê sessões no repositório pai.'})
         key=(method,rest[0])
         if estado.so_recibo and ((key==('GET','saves') and len(rest)==1) or (key==('GET','features') and q.get('ids'))):
@@ -623,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
             if q.get('known')=='d'*64: return self._send(200,{'model':{'digest':'d'*64,'unchanged':True},'required':{}})
             return self._send(200,{'model':estado.model(),'required':{}})
         if key==('GET','status'):
-            return self._send(200,{'repo_id':repo,'generation':estado.generation,'parent_id':estado.bloco,'closed':None})
+            return self._send(200,{'repo_id':repo,'generation':estado.generation,'parent_id':estado.lote,'closed':None})
         if key==('GET','extent'):
             rows=list(estado.features[q['dataset']].values())
             boxes=[_bounds(f['geometry']) for f in rows if f.get('geometry')]
@@ -683,14 +689,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*answer)
         if rest[0]=='sessions' and len(rest)>=2 and rest[1]==estado.sessao and repo==estado.sessao_repo:
             # A sessão do PULL mora no clone (destino): `ours` é o que a
-            # atividade gravou e `theirs` o bloco, como o serviço real responde
+            # atividade gravou e `theirs` o lote, como o serviço real responde
             # (medido no roteiro de ponta a ponta do controle_acervo). A do
-            # merge mora no bloco, com os lados ao contrário.
+            # merge mora no lote, com os lados ao contrário.
             pull=repo==estado.atividade
             if method=='GET' and len(rest)==2:
                 conflicts=sum(1 for i in estado.items if i['status']=='conflict')
                 return self._send(200,{'id':estado.sessao,'mode':'pull' if pull else 'push','state':'prepared',
-                                       'target_id':repo,'source_id':estado.bloco if pull else estado.atividade,
+                                       'target_id':repo,'source_id':estado.lote if pull else estado.atividade,
                                        'counts':{'conflict':conflicts} if conflicts else {},'cursor':estado.cursor})
             if method=='GET' and rest[2:]==['items']:
                 return self._send(200,estado.itens_da_sessao(q,pull))

@@ -770,7 +770,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         # subfase): ela abre pelo provedor, filtrada por unidade de trabalho e
         # etapa, e a grade nova é gravada pelo provedor, pelas rotas do SAP,
         # com a cobrança do modelo e da permissão da etapa. Na finalização ela
-        # sobe ao bloco com o resto do clone.
+        # sobe ao lote com o resto do clone.
         self.reviewGridGap = None
         gridLayer = next(
             (l for l in self.qgis.getLoadedVectorLayers() if camadas.ehVersionada(l) and camadas.tabelaDaCamada(l)[1] == 'aux_grid_revisao_a'),
@@ -814,7 +814,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         if not self.isVersionedActivity():
             return
         from SAP_Operador.modules.versionamento.painel import VersioningPanel
-        # "Atualizar com o bloco" e "Conflitos pendentes" chamam o SAP pelo login
+        # "Atualizar com o lote" e "Conflitos pendentes" chamam o SAP pelo login
         # deste plugin, na atividade do próprio operador: só para ver, ou aberta
         # por outro plugin, os dois botões não aparecem.
         own = not self.isReadOnly() and not self.externalSession and self.sap.getActivityDataModel() is self.sapActivity
@@ -827,7 +827,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             somenteLeitura=self.isReadOnly(),
             pull=(lambda: self.sap.updateVersionedActivity(self.versioningPanel)) if own else None,
             divergence=self.sap.getDivergence if own else None,
-            presence=self.sap.getBlockPresence if own else None
+            presence=self.sap.getLotPresence if own else None
         )
         if own:
             self.startDivergenceWatch()
@@ -835,7 +835,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         return self.versioningPanel
 
     def startDivergenceWatch(self):
-        """Aviso de divergência com o bloco depois de cada salvamento: os avisos de
+        """Aviso de divergência com o lote depois de cada salvamento: os avisos de
         salvamento do provedor (um por camada) viram um pedido só ao SAP, com
         intervalo mínimo, sem relógio fixo (`conflitos.atividade.DivergenceWatch`)."""
         if getattr(self, 'divergenceWatch', None) is not None:
@@ -880,7 +880,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
     def confirmConflictPreview(self):
         """Antes de finalizar: a prévia de conflitos do SAP. True segue para o finalizar;
-        "Atualizar com o bloco antes" atualiza e para; cancelar para."""
+        "Atualizar com o lote antes" atualiza e para; cancelar para."""
         from SAP_Operador.modules.versionamento.conflitos.atividade import conflict_preview_decision, PreviewDialog
         choice = conflict_preview_decision(self.sap.getConflictPreview, self.productionTools, PreviewDialog)
         if choice == 'finish':
@@ -914,3 +914,87 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             return
         self.workflowToolbox = self.toolFactoryDsgTools.getTool('WorkflowToolBox', self)
         self.workflowToolbox.run(self.getDSGToolsQAWorkflows())
+
+    # Ferramentas de Edição na atividade de Edição (4.6.0) ---------------------------
+    # Decisão do chefe da DGEO de 2026-12-07 ("Botão na atividade"): "Gerar carta" e
+    # "Ferramentas de edição" chamam a Ferramentas de Edição instalada, com a sessão
+    # deste plugin; o contrato e as mensagens estão em modules/qgis/ferramentasEdicao.py.
+
+    def canUseEditionTools(self):
+        """Atividade de Edição (`tipo_fase_id` 4) em execução do próprio operador.
+        Só para ver, ou aberta por outro plugin, não: a Ferramentas lê a atividade em
+        execução de quem está logado (`/distribuicao/verifica`), que não é a aberta."""
+        from SAP_Operador.modules.qgis import ferramentasEdicao
+        if not self.sapActivity or self.isReadOnly() or self.externalSession:
+            return False
+        if self.sap.getActivityDataModel() is not self.sapActivity:
+            return False
+        return ferramentasEdicao.ehAtividadeDeEdicao(self.sapActivity.getPhaseTypeId())
+
+    def getEditionToolsSession(self):
+        """A sessão que vai à Ferramentas: o servidor, o token lido a cada pedido e o
+        novo login deste plugin (o mesmo contrato da sessão do SAP Gerente)."""
+        sapApi = self.sap.sapApi
+        try:
+            user = self.sapActivity.getUserName()
+        except (KeyError, TypeError):
+            user = None
+        return {
+            'servidor': sapApi.getServer(),
+            'token': sapApi.getToken,
+            'reautenticar': sapApi._reAuth,
+            'usuario': user,
+        }
+
+    def getEditionToolsLot(self):
+        """{'id', 'nome', 'projeto'} do lote da atividade (`atividade.lote_id` do pacote)."""
+        name = self.sapActivity.getLot()
+        project = self.sapActivity.getProject()
+        return {
+            'id': self.sap.getLotId(),
+            'nome': None if name == '-' else name,
+            'projeto': None if project == '-' else project,
+        }
+
+    def _editionToolsPlugin(self):
+        from SAP_Operador.modules.qgis import ferramentasEdicao
+        if not self.canUseEditionTools():
+            return None, ferramentasEdicao.resposta(
+                False, 'A Ferramentas de Edição só se chama da atividade de Edição em execução.'
+            )
+        plugin, reason = ferramentasEdicao.acharPlugin()
+        if plugin is None:
+            return None, ferramentasEdicao.resposta(False, reason)
+        return plugin, None
+
+    def openEditionChart(self, parent=None):
+        """"Gerar carta": a exportação da Ferramentas com o lote e as folhas da UT
+        marcadas; o operador escolhe a saída e confirma lá. {'ok', 'mensagem', 'avisado'}."""
+        from SAP_Operador.modules.qgis import ferramentasEdicao
+        plugin, refusal = self._editionToolsPlugin()
+        if plugin is None:
+            return refusal
+        lot = self.getEditionToolsLot()
+        if lot['id'] is None:
+            return ferramentasEdicao.resposta(False, (
+                'O pacote desta atividade não traz o lote (lote_id): a carta precisa do SAP 3.57.0 ou posterior.'
+            ))
+        sheets = ferramentasEdicao.folhasDaAtividade(self.sapActivity.getEditionMetadata())
+        if not sheets:
+            return ferramentasEdicao.resposta(False, (
+                'Nenhuma folha associada a esta unidade de trabalho (metadado_edicao vazio): não há carta a gerar.'
+            ))
+        # A conexão do provedor com o token deste login, antes de a carta ler o
+        # clone: o operador pode não ter carregado camada nenhuma ainda.
+        self.getVersioningServiceBase()
+        return ferramentasEdicao.chamar(
+            plugin, 'abrirCartaDaAtividade', self.getEditionToolsSession(), lot, sheets, parent
+        )
+
+    def showEditionTools(self, parent=None):
+        """"Ferramentas de edição": mostra a barra da Ferramentas, sem rodar nada."""
+        from SAP_Operador.modules.qgis import ferramentasEdicao
+        plugin, refusal = self._editionToolsPlugin()
+        if plugin is None:
+            return refusal
+        return ferramentasEdicao.chamar(plugin, 'mostrarFerramentasDeEdicao', parent)

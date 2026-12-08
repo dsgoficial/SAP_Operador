@@ -44,6 +44,7 @@ icons/                   # Ícones e imagens
 - **Builder**: `ProductionToolsBuilder/Director`, `ActivityWidgetDirector`
 - **Interfaces**: Classes abstratas com prefixo `I` (ex: `IQgisApi`, `ISapApi`)
 - **Dependency Injection**: Controllers recebem dependências no construtor
+- **Ferramentas de Edição (4.6.0)**: na atividade de Edição (`tipo_fase_id` 4) em execução, "Gerar carta" e "Ferramentas de edição" chamam a Ferramentas de Edição instalada, achada em `qgis.utils.plugins` e nunca importada; o contrato (versão mínima 2.6.0, `INTEGRACAO_SAP_OPERADOR`) e as mensagens estão em `modules/qgis/ferramentasEdicao.py`
 
 ## Convenções
 
@@ -82,7 +83,7 @@ Usar scripts em `.dev/` para criar symlink do repositório para o diretório de 
 
 ### Testes
 
-Testes automatizados no QGIS 4 real, sem interface, em `tests/versionamento/`: `prova_qgis.py` (cenários `versionado`, `recusa`, `gerente` e `moldura`) e `prova_campo.py` (`campo` e `recusa`) e `prova_operador.py` (`reportar`, `grade`, `insumos`, `ferramentas`, `microcontrole` e `atualizador`), rodados por `python-qgis.bat` com `QT_QPA_PLATFORM=offscreen` e `DSGTOOLS_PATH`; o uso está no cabeçalho de cada um. O resto do plugin ainda se testa à mão dentro do QGIS.
+Testes automatizados no QGIS 4 real, sem interface, em `tests/versionamento/`: `prova_qgis.py` (cenários `versionado`, `recusa`, `gerente` e `moldura`) e `prova_campo.py` (`campo` e `recusa`) e `prova_operador.py` (`reportar`, `grade`, `insumos`, `ferramentas`, `microcontrole`, `atualizador` e `edicao`), rodados por `python-qgis.bat` com `QT_QPA_PLATFORM=offscreen` e `DSGTOOLS_PATH`; o uso está no cabeçalho de cada um. O resto do plugin ainda se testa à mão dentro do QGIS.
 
 ## Comandos úteis
 

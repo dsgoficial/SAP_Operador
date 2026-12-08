@@ -59,7 +59,7 @@ class SapActivityHttp:
     def getVersioning(self):
         # Base versionada (tipo 4, a única produção do SAP 3.0): o pacote traz
         # dados.versionamento = {repo_id, servico, papel, datasets}. Suposição
-        # registrada: aceita também o bloco dentro de dados.atividade.
+        # registrada: aceita também a seção versionamento dentro de dados.atividade.
         if not self.getData():
             return None
         dados = self.getData().get('dados') or {}
@@ -342,9 +342,6 @@ class SapActivityHttp:
 
     def getProject(self):
         return self.getData()['dados']['atividade']['projeto'] if 'projeto' in self.getData()['dados']['atividade'] else '-'
-
-    def getBlock(self):
-        return self.getData()['dados']['atividade']['bloco'] if 'bloco' in self.getData()['dados']['atividade'] else '-'
 
     def getProductType(self):
         return self.getData()['dados']['atividade']['subtipo_produto'] if 'subtipo_produto' in self.getData()['dados']['atividade'] else '-'

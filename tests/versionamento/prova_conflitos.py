@@ -53,9 +53,9 @@ def estado_lago(c,fid,nome,tipo=1,geometry=None):
             'geometry':copy.deepcopy(geometry or c.servidor_falso.square(-51.0,-30.0))}
 
 
-def item_edicao(c,nome_outro='Lago do bloco',nome_meu='Lago da atividade',tipo_outro=1,meta=True,status='conflict'):
+def item_edicao(c,nome_outro='Lago do lote',nome_meu='Lago da atividade',tipo_outro=1,meta=True,status='conflict'):
     """`nome` mudado dos dois lados (conflito), `tipo_massa_dagua` mudado pelo outro quando
-    `tipo_outro` != 1. Na sessão de merge (push) o outro é `ours` (o bloco) e o meu `theirs`."""
+    `tipo_outro` != 1. Na sessão de merge (push) o outro é `ours` (o lote) e o meu `theirs`."""
     fid=novo_id()
     item={'dataset':COBTER,'feature_id':fid,'status':status,'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],
           'base':estado_lago(c,fid,'Lago'),'ours':estado_lago(c,fid,nome_outro,tipo_outro),'theirs':estado_lago(c,fid,nome_meu),
@@ -80,7 +80,7 @@ def item_ponto(c):
         return {'id':fid,'properties':{'descricao':descricao,'subfase_id':7,'situacao_correcao':None,'justificativa':None},
                 'geometry':{'type':'Point','coordinates':[-50.99,-29.995]}}
     return {'dataset':'aux_revisao_p','feature_id':fid,'status':'conflict','conflicts':[{'field':'descricao','reason':'concurrent_update:descricao','kind':'concurrent_update'}],
-            'base':ponto('ponto'),'ours':ponto('ponto do bloco'),'theirs':ponto('ponto da atividade'),'result':None}
+            'base':ponto('ponto'),'ours':ponto('ponto do lote'),'theirs':ponto('ponto da atividade'),'result':None}
 
 
 def item_exclusao(c,quem_excluiu):
@@ -95,7 +95,7 @@ def item_exclusao(c,quem_excluiu):
 def item_inclusao(c,both_allowed=None):
     fid=novo_id(); sf=c.servidor_falso
     item={'dataset':COBTER,'feature_id':fid,'status':'conflict','conflicts':[{'field':'$existence','reason':'concurrent_insert','kind':'concurrent_insert'}],
-          'base':None,'ours':estado_lago(c,fid,'Lago novo do bloco',geometry=sf.square(-50.95,-30.0)),
+          'base':None,'ours':estado_lago(c,fid,'Lago novo do lote',geometry=sf.square(-50.95,-30.0)),
           'theirs':estado_lago(c,fid,'Lago novo meu',geometry=sf.square(-50.94,-30.0)),'result':None,'ours_meta':dict(OUTRO_META)}
     if both_allowed is not None: item['both_allowed']=both_allowed
     return item
@@ -107,10 +107,10 @@ def cliente(c):
 
 
 def abrir(c,items,sap=True,**kwargs):
-    """A tela de conflitos da sessão de merge (no bloco), com as rotas do SAP da atividade."""
+    """A tela de conflitos da sessão de merge (no lote), com as rotas do SAP da atividade."""
     from SAP_Operador.modules.versionamento import painel
-    c.estado.items=items; c.estado.sessao_repo=c.estado.bloco
-    resolver=painel.SessionResolver(cliente(c),c.estado.bloco,c.estado.sessao,c.estado.atividade,
+    c.estado.items=items; c.estado.sessao_repo=c.estado.lote
+    resolver=painel.SessionResolver(cliente(c),c.estado.lote,c.estado.sessao,c.estado.atividade,
                                     sap=c.sap.sessionRoutes() if sap else None)
     return painel.ConflictDialog(None,resolver,iface=c.iface,**kwargs)
 
@@ -308,7 +308,7 @@ def justificativa_ao_descartar(c):
     resultado=decision.get('result') or {}
     check('composição que guarda tudo o que o outro mudou: grava sem justificativa, com o resumo',
           decision.get('id')==a['feature_id'] and str(decision.get('reason','')).startswith(painel.COMPOSED_UNJUSTIFIED+': ') and
-          resultado.get('properties',{}).get('nome')=='Lago do bloco' and resultado.get('properties',{}).get('tipo_massa_dagua')==2 and
+          resultado.get('properties',{}).get('nome')=='Lago do lote' and resultado.get('properties',{}).get('tipo_massa_dagua')==2 and
           resultado.get('geometry')==a['theirs']['geometry'],decision)
 
     # Exclusão contra edição: painel próprio.
@@ -317,11 +317,11 @@ def justificativa_ao_descartar(c):
         sorted(dialog.special_buttons)==['delete','keep','original']
     dialog.special_buttons['delete'].click()
     recusa=dialog.notice.text()
-    dialog.reason.setText('duplicada no bloco'); dialog.special_buttons['delete'].click()
+    dialog.reason.setText('duplicada no lote'); dialog.special_buttons['delete'].click()
     decision=c.estado.decisoes[-1] if len(resolves(c))>sent else {}
     check('exclusão contra edição: painel próprio; aceitar a minha exclusão da feição que o outro editou exige justificativa',
           painel_visivel and recusa.startswith(nucleo.DISCARD_REASON_REQUIRED) and 'feição' in recusa and
-          decision.get('delete') is True and decision.get('result') is None and decision.get('reason')=='duplicada no bloco',
+          decision.get('delete') is True and decision.get('result') is None and decision.get('reason')=='duplicada no lote',
           (painel_visivel,recusa,decision))
     dialog.select_item(*chave_de(y)); sent=len(resolves(c))
     dialog.special_buttons['keep'].click(); recusa=dialog.notice.text()
@@ -353,7 +353,7 @@ def mudar_decisao(c):
     dialog.set_choice('nome','theirs'); dialog.edit.click()
     posts=[p['body'] for p in resolves(c) if p['body'].get('id')==a['feature_id']]
     check('"Mudar decisão": libera a grade e a nova decisão sai como outro resolve do mesmo item',
-          len(posts)==2 and posts[-1]['result']['properties']['nome']=='Lago do bloco',[p.get('result') for p in posts])
+          len(posts)==2 and posts[-1]['result']['properties']['nome']=='Lago do lote',[p.get('result') for p in posts])
     historico=dialog.show_decisions(show=False)
     linhas=[[historico.table.item(r,k).text() for k in range(5)] for r in range(historico.table.rowCount())]
     check('histórico de decisões: as duas, a mais nova primeiro, em Brasília, com o nome',
@@ -403,7 +403,7 @@ def ambas_na_inclusao(c):
 
 
 def abrir_no_modo(c,items,modo):
-    """A tela da sessão de merge (no bloco) ou da de pull (no clone da atividade), com as rotas do SAP."""
+    """A tela da sessão de merge (no lote) ou da de pull (no clone da atividade), com as rotas do SAP."""
     from SAP_Operador.modules.versionamento import painel
     if modo=='merge': return abrir(c,items)
     c.estado.items=items; c.estado.sessao_repo=c.estado.atividade
@@ -716,7 +716,7 @@ def divergencia_e_previa(c):
     ctrl.qgis.getMainWindow=lambda:None
     panel=ctrl.showVersioningPanel()
     check('painel aberto: um pedido de divergência e o aviso com "Atualizar"',
-          estado.divergencias_pedidas==1 and panel.divergenceNotice.text()=='O bloco mudou 3 feições na sua área desde a sua última atualização.'
+          estado.divergencias_pedidas==1 and panel.divergenceNotice.text()=='O lote mudou 3 feições na sua área desde a sua última atualização.'
           and panel.divergenceUpdate.isVisibleTo(panel),(estado.divergencias_pedidas,panel.divergenceNotice.text()))
     esperar(2500)
     check('sem relógio: parado, nenhum pedido novo',estado.divergencias_pedidas==1,estado.divergencias_pedidas)
@@ -760,7 +760,7 @@ def divergencia_e_previa(c):
         atividade.PreviewDialog.exec=escolher(None)
         check('prévia: cancelar não finaliza',ctrl.confirmConflictPreview() is False)
         atividade.PreviewDialog.exec=escolher('update'); pedidas=len(estado.atualizacoes)
-        check('prévia: "Atualizar com o bloco antes" atualiza e não finaliza',
+        check('prévia: "Atualizar com o lote antes" atualiza e não finaliza',
               ctrl.confirmConflictPreview() is False and len(estado.atualizacoes)==pedidas+1,estado.atualizacoes[pedidas:])
         n=len(vistos)
         estado.previa={'conflicts':0,'features':0,'by_kind':{},'by_class':{}}
@@ -774,11 +774,15 @@ def divergencia_e_previa(c):
 
 
 def presenca(c):
-    """"Presença no bloco": camada em memória, só leitura, rótulo pelo operador, e o mesmo
+    """"Presença no lote": camada em memória, só leitura, rótulo pelo operador, e o mesmo
     botão atualiza a mesma camada.
 
-    Como reprova o código anterior: o painel não tinha `presenceButton` e o pacote não
-    trazia o bloco: AttributeError."""
+    O lote vem de `atividade.lote_id` do pacote e a rota é `lote/:id/presenca` (SAP 3.57.0,
+    o bloco saiu da produção).
+
+    Como reprova o código anterior: a 4.5.0 procurava `bloco_id`, que o pacote não traz
+    mais, e pedia `bloco/:id/presenca`; sem `bloco_id` não saía pedido nenhum e o aviso
+    falava do bloco, e antes dela o painel não tinha `presenceButton`: AttributeError."""
     from qgis.core import QgsProject
     from SAP_Operador.modules.versionamento.conflitos import mapa
     check=c.check; estado=c.estado; ctrl=c.ctrl; sf=c.servidor_falso
@@ -786,7 +790,7 @@ def presenca(c):
         return {'type':'Feature','geometry':sf.square(x,-30.0,0.02),
                 'properties':{'ut_id':ut_id,'operador':operador,'atividade_id':ut_id+100,'n_salvamentos':2,
                               'ultimo_salvamento':'2026-12-03T13:05:00Z'}}
-    estado.bloco_id=77
+    estado.lote_id=77
     ctrl.sapActivity=c.sap.getActivity()
     estado.presenca={'type':'FeatureCollection','features':[ut(1,'Cb Silva',-51.02),ut(2,'Sd Souza',-50.98)]}
     ctrl.qgis.getMainWindow=lambda:None
@@ -795,11 +799,11 @@ def presenca(c):
     layer=mapa.find_presence_layer()
     pedidos=[p['path'] for p in estado.pedidos[antes:] if 'presenca' in p['path']]
     operadores=sorted(f['operador'] for f in layer.getFeatures()) if layer else []
-    check('presença: camada só leitura com uma UT por operador, rotulada pelo operador, pelo bloco do pacote',
+    check('presença: camada só leitura com uma UT por operador, rotulada pelo operador, pelo lote do pacote',
           layer is not None and layer.readOnly() and operadores==['Cb Silva','Sd Souza'] and layer.labelsEnabled() and
-          layer.labeling().settings().fieldName=='operador' and pedidos==['/api/versionamento/bloco/77/presenca'] and
+          layer.labeling().settings().fieldName=='operador' and pedidos==['/api/versionamento/lote/77/presenca'] and
           layer.crs().authid()=='EPSG:4326',(operadores,pedidos,panel.notice.text()))
-    check('presença: o botão passa a "Atualizar a presença no bloco"',panel.presenceButton.text()=='Atualizar a presença no bloco')
+    check('presença: o botão passa a "Atualizar a presença no lote"',panel.presenceButton.text()=='Atualizar a presença no lote')
     estado.presenca={'type':'FeatureCollection','features':[ut(2,'Sd Souza',-50.98)]}
     panel.presenceButton.click()
     camadas=[l for l in QgsProject.instance().mapLayers().values() if l.customProperty(mapa.PRESENCE_PROPERTY)]
@@ -810,11 +814,11 @@ def presenca(c):
     panel.presenceButton.click()
     check('presença sem a rota no SAP: o motivo na tela, a camada fica',
           panel.notice.text()!='' and mapa.find_presence_layer() is not None,panel.notice.text())
-    estado.bloco_id=None; ctrl.sapActivity=c.sap.getActivity()
+    estado.lote_id=None; ctrl.sapActivity=c.sap.getActivity()
     panel=ctrl.showVersioningPanel(); antes=len(estado.pedidos)
     panel.presenceButton.click()
-    check('pacote sem bloco_id: diz o que falta, sem pedido',
-          'bloco_id' in panel.notice.text() and not [p for p in estado.pedidos[antes:] if 'presenca' in p['path']],panel.notice.text())
+    check('pacote sem lote_id: diz o que falta, sem pedido',
+          'lote_id' in panel.notice.text() and not [p for p in estado.pedidos[antes:] if 'presenca' in p['path']],panel.notice.text())
 
 
 def somente_leitura(c):

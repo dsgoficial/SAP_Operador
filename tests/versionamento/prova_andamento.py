@@ -27,11 +27,19 @@ para `SAP_PROVA_CAPTURA` (ou para a pasta temporária), e o caminho fica no log.
   repetia (um pedido só) e mostrava o erro.
 - `recusa_aviso`: o 409 `recusa_versionamento` do finaliza sai como AVISO com a
   frase do serviço, sem repetir, com o botão habilitado; no "Atualizar com o
-  bloco", aviso em âmbar. O anterior mostrava erro.
+  lote", aviso em âmbar. O anterior mostrava erro.
 - `sem_sessao_nao_abre_conflitos`: o 409 de andamento parado, a recusa e o 409
   do `atualizar` cuja operação em andamento é o `finaliza` (não se repete: um
   pedido só, aviso âmbar com a frase do SAP) não abrem a tela de conflitos; o
   controle positivo, o 409 com `sessao_id`, abre.
+- `atualizar_com_a_base` (decisão do chefe de 2026-12-07): na atividade do lote
+  (pacote com `versionamento.papel` 'atividade') o botão diz "Atualizar com o
+  lote" e a barra, "integração no lote"; na INTEGRAÇÃO do lote (papel
+  'integracao', o pull vem da base) o botão diz "Atualizar com a base", a barra
+  diz "atualização com a base" e "integração na base" (também pelo
+  `integracao_id` do 409 do portão, sem o aviso do controlador), o clique pede
+  a rota uma vez e avisa "Lote atualizado com a base", e sem a função do
+  controlador a frase nomeia a base. O anterior dizia "o lote" nos dois.
 """
 import json
 import os
@@ -43,7 +51,7 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-SCENARIOS=('espera_finalizar','parar_de_esperar','recusa_aviso','sem_sessao_nao_abre_conflitos')
+SCENARIOS=('espera_finalizar','parar_de_esperar','recusa_aviso','sem_sessao_nao_abre_conflitos','atualizar_com_a_base')
 
 FINALIZA='/api/distribuicao/finaliza'
 INICIA='/api/distribuicao/inicia'
@@ -233,9 +241,9 @@ def espera_finalizar(c):
         esperados=(2.0,3.0,4.5)
         c.check('intervalo crescente de 2 s: 2, 3 e 4,5 s entre os pedidos (folga de 0,7 s)',
                 len(intervalos)==3 and all(e-0.05<=i<=e+0.7 for i,e in zip(intervalos,esperados)),intervalos)
-        for numero,etapa,fase in ((1,'preparação da atualização com o bloco','pull_preparo, 1200 concluído(s)'),
+        for numero,etapa,fase in ((1,'preparação da atualização com o lote','pull_preparo, 1200 concluído(s)'),
                                   (2,'aplicação da atualização no clone','apply, 36000 concluído(s)'),
-                                  (3,'preparação da integração no bloco','merge_preparo, 51000 concluído(s)')):
+                                  (3,'preparação da integração no lote','merge_preparo, 51000 concluído(s)')):
             alvo='Etapa {0} de 4: {1}'.format(numero,etapa)
             achado=[t for t in observador.textos if alvo in t and 'Fase no serviço: '+fase in t]
             c.check('a barra mostra "{0}" com a fase do serviço'.format(alvo),bool(achado),observador.textos[-6:])
@@ -371,7 +379,7 @@ def recusa_aviso(c):
                 dialogo.result()!=QtWidgets.QDialog.DialogCode.Accepted,(len(rota.pedidos),dialogo.endBtn.isEnabled()))
     finally:
         rota.restaurar()
-    # O "Atualizar com o bloco" recusado: aviso âmbar no painel, sem o "não foi atualizado".
+    # O "Atualizar com o lote" recusado: aviso âmbar no painel, sem o "não foi atualizado".
     frase_pull='A preparação do pull falhou no serviço de versionamento: a sessão envelheceu (stale_generation).'
     caminho='/api/versionamento/atividade/{0}/atualizar'.format(c.sap.getActivityDataModel().getId())
     rota=Rota(c,caminho,[recusa_409(frase_pull,'stale_generation')])
@@ -453,3 +461,65 @@ def sem_sessao_nao_abre_conflitos(c):
         c.check('controle: o 409 com sessao_id abre a tela de conflitos',len(conflitos)==1,conflitos)
     finally:
         c.sap.resolveVersioningConflict=resolver
+
+
+def atualizar_com_a_base(c):
+    from SAP_Operador.modules.versionamento import painel
+    andamento=andamento_mod()
+    caminho='/api/versionamento/atividade/{0}/atualizar'
+    try:
+        # 1. A atividade do lote (papel 'atividade'): o pull vem do lote.
+        c.estado.papel=None
+        carregar(c)
+        versioning=c.ctrl.sapActivity.getVersioning()
+        panel=painel.VersioningPanel(None,c.iface,c.ctrl.getVersioningServiceBase(),versioning,
+                                     pull=lambda:c.sap.updateVersionedActivity(None))
+        c.check('atividade do lote (papel atividade): o botão diz "Atualizar com o lote"',
+                versioning.get('papel')=='atividade' and panel.pull.text()=='Atualizar com o lote',
+                (versioning.get('papel'),panel.pull.text()))
+        merge=andamento.stage_text({'etapa':'merge_preparo','etapa_numero':3,'etapas_total':4}) if andamento else None
+        c.check('atividade do lote: a barra diz "preparação da integração no lote"',
+                merge=='Etapa 3 de 4: preparação da integração no lote',merge)
+        # 2. A integração do lote (papel 'integracao'): o pull vem da base, e o
+        # controlador avisa a barra ao abrir a atividade (getActivity, setupActivityDataModel).
+        c.estado.papel='integracao'
+        carregar(c)
+        versioning=c.ctrl.sapActivity.getVersioning()
+        panel=painel.VersioningPanel(None,c.iface,c.ctrl.getVersioningServiceBase(),versioning,
+                                     pull=lambda:c.sap.updateVersionedActivity(None))
+        c.check('integração do lote (papel integracao): o botão diz "Atualizar com a base"',
+                versioning.get('papel')=='integracao' and panel.pull.text()=='Atualizar com a base',
+                (versioning.get('papel'),panel.pull.text()))
+        textos=((andamento.stage_text({'etapa':'merge_preparo','etapa_numero':3,'etapas_total':4}),
+                 andamento.stage_text({'etapa':'pull_preparo','etapa_numero':1,'etapas_total':2}),
+                 andamento.operation_label({'operacao':'atualizar'})) if andamento else None)
+        c.check('integração: a barra diz "integração na base" e "atualização com a base"',
+                textos==('Etapa 3 de 4: preparação da integração na base','Etapa 1 de 2: preparação da atualização com a base',
+                         'A atualização com a base'),textos)
+        # 3. O 409 do portão traz `integracao_id`: a base mesmo sem o aviso do controlador.
+        portao=None
+        if andamento is not None and hasattr(andamento,'set_integration'):
+            andamento.set_integration(False)
+            portao=andamento.stage_text({'etapa':'merge_aplicacao','etapa_numero':4,'etapas_total':4,'integracao_id':7})
+            c.sap.markIntegration()
+        c.check('o 409 do portão (com integracao_id): "aplicação da integração na base"',
+                portao=='Etapa 4 de 4: aplicação da integração na base',portao)
+        # 4. O clique: um pedido à rota, e a mensagem do lote atualizado com a base.
+        rota=Rota(c,caminho.format(c.sap.getActivityDataModel().getId()),
+                  [(200,{'version':'3.57.0','success':True,'message':'Atividade atualizada com a base','dados':{}})])
+        try:
+            resposta=panel.guard(lambda:panel.update_from_parent())
+        finally:
+            rota.restaurar()
+        c.check('integração: "Atualizar com a base" pede a rota uma vez e avisa "Lote atualizado com a base"',
+                len(rota.pedidos)==1 and isinstance(resposta,dict) and resposta.get('atualizado') is True and
+                panel.notice.text().startswith('Lote atualizado com a base'),
+                (len(rota.pedidos),resposta,panel.notice.text()))
+        # 5. Sem a função do controlador, a frase nomeia a base.
+        sem=painel.VersioningPanel(None,c.iface,c.ctrl.getVersioningServiceBase(),versioning)
+        sem.guard(lambda:sem.update_from_parent())
+        c.check('integração sem a função do controlador: "A atualização com a base é pedida pelo SAP"',
+                sem.notice.text().startswith('A atualização com a base é pedida pelo SAP'),sem.notice.text())
+    finally:
+        c.estado.papel=None
+        if andamento is not None and hasattr(andamento,'set_integration'): andamento.set_integration(False)

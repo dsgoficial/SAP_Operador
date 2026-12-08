@@ -4,6 +4,7 @@ from SAP_Operador.modules.sap.factories.dataModelFactory import DataModelFactory
 from SAP_Operador.modules.sap.factories.guiFactory import GUIFactory
 from SAP_Operador.modules.utils.factories.utilsFactory import UtilsFactory
 from SAP_Operador.modules.sap.api.sapHttp import VersioningConflict, avisoDoVersionamento
+from SAP_Operador.modules.versionamento import andamento
 from qgis.PyQt import QtCore, uic, QtWidgets
 
 class RemoteSapCtrl(SapCtrl):
@@ -31,6 +32,22 @@ class RemoteSapCtrl(SapCtrl):
         # O login e a senha do SAP não entram mais no pacote: serviam de
         # credencial do banco de produção do tipo 3, que saiu (4.4.0).
         self.activityDataModel.setData( data ) 
+        self.markIntegration()
+
+    def markIntegration(self):
+        # A integração do lote na base (pacote com `versionamento.papel`
+        # 'integracao', decisão do chefe da DGEO de 2026-12-07): a barra da
+        # espera do 409 de andamento nomeia a base, porque o 409 do `atualizar`
+        # não diz de onde vem o pull.
+        andamento.set_integration(self.isIntegration())
+
+    def isIntegration(self):
+        """True quando a atividade aberta é a integração do lote na base."""
+        return andamento.is_integration_package(self.activityDataModel.getVersioning())
+
+    def pullParent(self):
+        """De onde vem o pull da atividade aberta: 'a base' na integração do lote, 'o lote' nas demais."""
+        return andamento.pull_parent(self.activityDataModel.getVersioning())
 
     def getUnsupportedReason(self, data):
         # O motivo de recusar o pacote (dado de produção que não é a base
@@ -55,6 +72,7 @@ class RemoteSapCtrl(SapCtrl):
 
     def setupActivityDataModelExternally(self, data):
         self.activityDataModel.setData( data ) 
+        self.markIntegration()
 
     def getActivityDataModel(self):
         return self.activityDataModel
@@ -205,8 +223,9 @@ class RemoteSapCtrl(SapCtrl):
         return self.conflictDialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
 
     def updateVersionedActivity(self, parent=None):
-        """"Atualizar com o bloco": o pull do bloco (ou do lote, na integração) no clone
-        da atividade, pela rota do SAP (`POST /api/versionamento/atividade/:id/atualizar`).
+        """"Atualizar com o lote" ("Atualizar com a base" na integração do lote, decisão do
+        chefe da DGEO de 2026-12-07): o pull do lote (ou da base, na integração) no clone
+        da atividade (ou no lote), pela rota do SAP (`POST /api/versionamento/atividade/:id/atualizar`).
         O 409 com sessão abre a tela de conflitos; "Atualizar de novo" repete o pedido, e o
         SAP retoma a sessão resolvida. O 409 `operacao_em_andamento` do pull a camada HTTP
         espera sozinha, com a barra de progresso; chega aqui quando o operador para de
@@ -223,8 +242,8 @@ class RemoteSapCtrl(SapCtrl):
                     continue
                 return {
                     'atualizado': False, 'erro': True,
-                    'mensagem': 'O clone não foi atualizado: há conflitos com o bloco a decidir. '
-                                'Use "Conflitos pendentes" para voltar a eles.'
+                    'mensagem': 'O clone não foi atualizado: há conflitos com {0} a decidir. '
+                                'Use "Conflitos pendentes" para voltar a eles.'.format(self.pullParent())
                 }
             except Exception as error:
                 if avisoDoVersionamento(error) is not None:
@@ -237,7 +256,8 @@ class RemoteSapCtrl(SapCtrl):
                 dados = {}
             return {
                 'atualizado': True, 'erro': False, 'dados': dados,
-                'mensagem': 'Clone atualizado com o bloco; as camadas da atividade foram relidas.'
+                'mensagem': ('Lote atualizado com a base; as camadas da integração foram relidas.' if self.isIntegration() else
+                             'Clone atualizado com o lote; as camadas da atividade foram relidas.')
             }
 
     def getStoredConflictSession(self):
@@ -283,31 +303,32 @@ class RemoteSapCtrl(SapCtrl):
         return self.sapApi.getConflictPreview(self.activityDataModel.getId())
 
     def getDivergence(self):
-        """Quantas feições o bloco mudou na área da atividade desde a última atualização."""
+        """Quantas feições o lote mudou na área da atividade desde a última atualização."""
         return self.sapApi.getDivergence(self.activityDataModel.getId())
 
-    def getBlockId(self):
-        """O bloco da atividade: `versionamento.bloco_id` ou `atividade.bloco_id` do pacote, ou None."""
+    def getLotId(self):
+        """O lote da atividade: `atividade.lote_id` do pacote (ou `versionamento.lote_id`), ou None."""
         dados = (self.activityDataModel.getData() or {}).get('dados') or {}
         versioning = self.activityDataModel.getVersioning() or {}
-        for source in (versioning, dados.get('atividade') or {}, dados):
-            if source.get('bloco_id') not in (None, ''):
-                return source.get('bloco_id')
+        for source in (dados.get('atividade') or {}, versioning, dados):
+            if source.get('lote_id') not in (None, ''):
+                return source.get('lote_id')
         return None
 
-    def getBlockPresence(self):
-        """UTs do bloco com edição não integrada (GeoJSON 4326)."""
-        blockId = self.getBlockId()
-        if blockId is None:
+    def getLotPresence(self):
+        """UTs do lote com edição não integrada (GeoJSON 4326)."""
+        lotId = self.getLotId()
+        if lotId is None:
             raise ValueError(
-                'O pacote desta atividade não traz o bloco (bloco_id): a presença no bloco precisa do SAP 3.56.0 ou posterior.'
+                'O pacote desta atividade não traz o lote (lote_id): a presença no lote precisa do SAP 3.57.0 ou posterior.'
             )
-        return self.sapApi.getBlockPresence(blockId)
+        return self.sapApi.getLotPresence(lotId)
 
     def openPendingConflicts(self, parent=None):
         """"Conflitos pendentes": reabre a sessão com conflito da atividade (a que o SAP
         guarda, a do último 409 desta sessão do QGIS ou a de pull preparada no clone).
-        Resolvida a sessão do pull, "Atualizar com o bloco" a aplica; a do merge se aplica
+        Resolvida a sessão do pull, "Atualizar com o lote" ("Atualizar com a base" na
+        integração do lote) a aplica; a do merge se aplica
         ao finalizar. Devolve {'atualizado', 'mensagem', 'erro'}."""
         from SAP_Operador.modules.versionamento.painel import ConflictDialog, SessionResolver, pending_session
         client, versioning = self._versioningClient()
@@ -330,14 +351,15 @@ class RemoteSapCtrl(SapCtrl):
             parent or self.qgis.getMainWindow(),
             SessionResolver(client, repo, payload.session, versioning['repo_id'], sap=self.sessionRoutes()),
             payload,
-            'Atualizar com o bloco' if pull else None
+            andamento.pull_button_text(versioning) if pull else None
         )
         accepted = self.conflictDialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
         if accepted and pull:
             return self.updateVersionedActivity(parent)
         return {
             'atualizado': False, 'erro': False,
-            'mensagem': ('Decisões gravadas. Use "Atualizar com o bloco" para aplicar a atualização.' if pull else
+            'mensagem': ('Decisões gravadas. Use "{0}" para aplicar a atualização.'.format(andamento.pull_button_text(versioning))
+                         if pull else
                          'Decisões gravadas. Finalize a atividade para aplicar a integração.')
         }
 

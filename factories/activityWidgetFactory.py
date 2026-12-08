@@ -6,6 +6,7 @@ from SAP_Operador.factories.activityInputsWidgetBuilder import ActivityInputsWid
 from SAP_Operador.factories.activityInputLinksWidgetBuilder import ActivityInputLinksWidgetBuilder
 from SAP_Operador.factories.activityRoutinesWidgetBuilder import ActivityRoutinesWidgetBuilder
 from SAP_Operador.widgets.editionMetadata import EditionMetadata
+from SAP_Operador.widgets.editionTools import EditionTools
 from SAP_Operador.widgets.hiddenColumnsToggle import HiddenColumnsToggle
 
 class ActivityWidgetFactory(IActivityWidgetFactory):
@@ -47,6 +48,9 @@ class ActivityWidgetFactory(IActivityWidgetFactory):
 
     def makeEditionMetadataWidget(self, controller, sap):
         return EditionMetadata(controller=controller, sap=sap)
+
+    def makeEditionToolsWidget(self, controller):
+        return EditionTools(controller=controller)
 
     def makeHiddenColumnsToggleWidget(self, controller):
         return HiddenColumnsToggle(controller=controller)

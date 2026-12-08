@@ -347,9 +347,6 @@ class SapActivityLocal:
     def getProject(self):
         return self.getData()['dados']['atividade']['projeto'] if 'projeto' in self.getData()['dados']['atividade'] else '-'
 
-    def getBlock(self):
-        return self.getData()['dados']['atividade']['bloco'] if 'bloco' in self.getData()['dados']['atividade'] else '-'
-
     def getProductType(self):
         # SAP 3.0: o tipo de produto vem em `subtipo_produto` (da linha de
         # produção), como no pacote remoto (SapActivityHttp).

@@ -362,11 +362,11 @@ class SapHttp(ISapApi):
         return answer.get('dados') if isinstance(answer, dict) and 'dados' in answer else answer
 
     def getConflictPreview(self, activityId):
-        """Ensaio do merge do clone no bloco, sem sessão: {conflicts, features, by_kind, by_class}."""
+        """Ensaio do merge do clone no lote (na integração, na base), sem sessão: {conflicts, features, by_kind, by_class}."""
         return self._data(self.httpGet(self._versioningUrl(['atividade', activityId, 'previa_conflitos'])))
 
     def getDivergence(self, activityId):
-        """Feições do bloco alteradas na área da atividade desde a última atualização: {changed, by_class, since_generation}."""
+        """Feições do lote alteradas na área da atividade desde a última atualização: {changed, by_class, since_generation}."""
         return self._data(self.httpGet(self._versioningUrl(['atividade', activityId, 'divergencia'])))
 
     def getSessionItems(self, activityId, params=None):
@@ -390,20 +390,16 @@ class SapHttp(ISapApi):
             self._versioningUrl(['atividade', activityId, 'sessao', 'cursor']), {'class': dataset, 'dsg_id': dsgId}
         ))
 
-    def getBlockPresence(self, blockId):
-        """GeoJSON 4326 das UTs do bloco com clone vivo e salvamento não integrado."""
-        return self._data(self.httpGet(self._versioningUrl(['bloco', blockId, 'presenca'])))
+    def getLotPresence(self, lotId):
+        """GeoJSON 4326 das UTs do lote com clone vivo e salvamento não integrado."""
+        return self._data(self.httpGet(self._versioningUrl(['lote', lotId, 'presenca'])))
 
     def getLotConflicts(self, lotId):
         """Conflitos por tipo, operador e idade da sessão mais velha, no lote."""
         return self._data(self.httpGet(self._versioningUrl(['lote', lotId, 'conflitos'])))
 
-    def getBlockConflicts(self, blockId):
-        """Conflitos por tipo, operador e idade da sessão mais velha, no bloco."""
-        return self._data(self.httpGet(self._versioningUrl(['bloco', blockId, 'conflitos'])))
-
     def exportConflicts(self, level, levelId, formato='geojson'):
-        """Conflitos de `level` ('atividade', 'bloco' ou 'lote') em GeoJSON ou CSV (o texto da resposta)."""
+        """Conflitos de `level` ('atividade' ou 'lote') em GeoJSON ou CSV (o texto da resposta)."""
         if formato not in ('geojson', 'csv'):
             raise ValueError('Formato de exportação: geojson ou csv.')
         return self.httpGet(self._versioningUrl([level, levelId, 'exportar_conflitos'], formato=formato)).text

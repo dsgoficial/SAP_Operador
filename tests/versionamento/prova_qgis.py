@@ -52,7 +52,7 @@ Cenários:
 - `conflitos` (4.5.0): a tela de conflitos campo a campo (meu, deles e editar
   por campo, a geometria à parte, a exclusão, os atalhos, a depreciação, a
   geometria inválida, o lado do operador no pull e no merge, a prévia no mapa
-  em EPSG:31982 e o tamanho que cabe na tela), "Atualizar com o bloco" (recusa
+  em EPSG:31982 e o tamanho que cabe na tela), "Atualizar com o lote" (recusa
   com buffer não salvo, 409 que abre os conflitos, sucesso que relê a camada) e
   "Conflitos pendentes" (pela rota do SAP e, sem ela, pelo clone).
 - `salvamento` (4.5.0): edição sobre geração vencida (a tela de sobreposição
@@ -85,8 +85,9 @@ Cenários:
   `fila_vazia`.
 - A operação que continua no servidor (decisão do chefe de 2026-12-06), em
   `prova_andamento.py` (o mesmo comando, com o nome do cenário):
-  `espera_finalizar`, `parar_de_esperar`, `recusa_aviso` e
-  `sem_sessao_nao_abre_conflitos`.
+  `espera_finalizar`, `parar_de_esperar`, `recusa_aviso`,
+  `sem_sessao_nao_abre_conflitos` e `atualizar_com_a_base` (a integração do
+  lote diz "Atualizar com a base", decisão do chefe de 2026-12-07).
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
@@ -559,7 +560,7 @@ def versionado(ctrl,sap,estado,layers,iface,project):
     panel=painel.VersioningPanel(None,iface,serviceBase,ctrl.sapActivity.getVersioning())
     # Sem a função do controlador (o SAP é chamado por ele), o painel não oferece a
     # atualização; o painel do controlador a oferece (cenário `conflitos`).
-    check('botão de atualizar com o bloco escondido no painel sem a função do SAP',panel.pull.isHidden())
+    check('botão de atualizar com o lote escondido no painel sem a função do SAP',panel.pull.isHidden())
     target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f1)
     cobter.selectByIds([target.id()])
     cut='LINESTRING(-50.995 -30.01,-50.995 -29.98)'
@@ -603,7 +604,7 @@ def versionado(ctrl,sap,estado,layers,iface,project):
     message=sap.endActivity({'atividade_id':101,'sem_correcao':False})
     check('finaliza: 409, tela de conflito e segunda chamada',len(estado.finalizacoes)==2 and 'finalizada' in message,(len(estado.finalizacoes),message))
     sessionCalls=[p['path'] for p in estado.pedidos if '/sessions/' in p['path']]
-    check('sessão do merge lida no repositório que o 409 diz (o pai)',sessionCalls and all('/repos/'+estado.bloco+'/' in p for p in sessionCalls),sessionCalls)
+    check('sessão do merge lida no repositório que o 409 diz (o pai)',sessionCalls and all('/repos/'+estado.lote+'/' in p for p in sessionCalls),sessionCalls)
     decision=estado.decisoes[-1]
     check('resolvido com o meu (origem)',decision['result']['properties']['nome']=='Lago A da atividade' and decision['delete'] is False
           and 'actor' not in decision and decision['reason']=='o meu vale',decision)
@@ -617,13 +618,13 @@ def versionado(ctrl,sap,estado,layers,iface,project):
           pullCalls and all('/repos/'+estado.atividade+'/' in p for p in pullCalls) and 'finalizada' in message and estado.items[0]['status']=='resolved',
           (pullCalls,message))
     # No pull o lado do operador é o DESTINO (`ours`, o clone): "o meu" grava o
-    # que a atividade gravou, e não o bloco.
+    # que a atividade gravou, e não o lote.
     decision=estado.decisoes[-1]
     check('pull: "o meu" é o que a atividade gravou',decision['result']['properties']['nome']=='Lago A da atividade',decision)
-    estado.sessao_repo=estado.bloco
+    estado.sessao_repo=estado.lote
     from SAP_Operador.modules.versionamento.painel import ConflictPayload
     check('sem repo_id no 409, a sessão é a do pai (status.parent_id)',
-          painel.session_repository(client,estado.atividade,ConflictPayload({'dados':{'sessao_id':estado.sessao}}))==estado.bloco)
+          painel.session_repository(client,estado.atividade,ConflictPayload({'dados':{'sessao_id':estado.sessao}}))==estado.lote)
     # Fechar a tela sem resolver mantém a atividade e diz por quê.
     estado.items[0]['status']='conflict'
     painel.ConflictDialog.exec=lambda dialog:QtWidgets.QDialog.DialogCode.Rejected
@@ -656,12 +657,12 @@ def justificativa(client,estado,painel,QtWidgets):
     em "Manter o deles" e na depreciação que não descarta a edição do outro, que em branco
     vão com o nome da decisão (os textos do dsg-edit); obrigatória em "Editar resultado" e
     sempre que o resultado descarta a edição do outro ("Manter o meu" sobre um campo que o
-    bloco mudou), recusada na tela antes de enviar. O servidor falso recusa a
+    lote mudou), recusada na tela antes de enviar. O servidor falso recusa a
     justificativa em branco como o serviço (409)."""
     item=estado.items[0]
     def aberta(row=0):
         item['status']='conflict'; item['result']=None
-        dialog=painel.ConflictDialog(None,painel.SessionResolver(client,estado.bloco,estado.sessao))
+        dialog=painel.ConflictDialog(None,painel.SessionResolver(client,estado.lote,estado.sessao))
         dialog.table.selectRow(row)
         return dialog
     def resolves(): return sum(1 for p in estado.pedidos if p['method']=='POST' and p['path'].endswith('/resolve'))
@@ -684,7 +685,7 @@ def justificativa(client,estado,painel,QtWidgets):
     decision=estado.decisoes[-1] if len(estado.decisoes)>decided else None
     check('"Manter o deles" sem justificativa: grava com "Manter o deles (sem justificativa)"',
           decision is not None and decision['reason']=='Manter o deles (sem justificativa)' and
-          decision['result']['properties']['nome']=='Lago A do bloco' and len(estado.resolucoes_recusadas)==refused and
+          decision['result']['properties']['nome']=='Lago A do lote' and len(estado.resolucoes_recusadas)==refused and
           item['status']=='resolved',(decision,estado.resolucoes_recusadas[refused:],dialog.notice.text()))
     # "Manter o meu" descarta a edição do outro (decisão do chefe de 2026-12-03): em branco,
     # ou só de espaços, recusado na tela, sem pedido; com a justificativa, grava.
@@ -701,9 +702,9 @@ def justificativa(client,estado,painel,QtWidgets):
           len(estado.decisoes)>decided and estado.decisoes[-1]['reason']=='o meu vale' and
           estado.decisoes[-1]['result']['properties']['nome']=='Lago A da atividade',(estado.decisoes[decided:],dialog.notice.text()))
     dialog=aberta(); decided=len(estado.decisoes)
-    dialog.guard(lambda:dialog.decide('theirs',reason='  o bloco vale  ',ask=False))
+    dialog.guard(lambda:dialog.decide('theirs',reason='  o lote vale  ',ask=False))
     check('"Manter o deles" com justificativa: vai a digitada',
-          len(estado.decisoes)>decided and estado.decisoes[-1]['reason']=='o bloco vale',(estado.decisoes[decided:],dialog.notice.text()))
+          len(estado.decisoes)>decided and estado.decisoes[-1]['reason']=='o lote vale',(estado.decisoes[decided:],dialog.notice.text()))
 
     # Valor digitado em "Editar" (tabela campo a campo) com justificativa em branco:
     # recusado na tela, nada vai ao serviço.
@@ -730,13 +731,13 @@ def justificativa(client,estado,painel,QtWidgets):
 
     # Depreciação: a justificativa é opcional, e em branco vai "Aceitar a depreciação (sem justificativa)".
     absent={'dataset':'cobter_massa_dagua_a','feature_id':estado.f2,'status':'conflict','only_absent':True,
-            'conflicts':[{'field':'$feature','reason':'deprecate_update','kind':'deprecate_update','message':'A feição foi depreciada no bloco.'}],
+            'conflicts':[{'field':'$feature','reason':'deprecate_update','kind':'deprecate_update','message':'A feição foi depreciada no lote.'}],
             'base':copy_of(estado.features['cobter_massa_dagua_a'][estado.f2]),'ours':None,
             'theirs':copy_of(estado.features['cobter_massa_dagua_a'][estado.f2]),'result':None}
     estado.items.append(absent)
     try:
         item['status']='resolved'
-        dialog=painel.ConflictDialog(None,painel.SessionResolver(client,estado.bloco,estado.sessao))
+        dialog=painel.ConflictDialog(None,painel.SessionResolver(client,estado.lote,estado.sessao))
         # A árvore ordena por classe, tipo e feição: abre pela identidade, não pela posição.
         dialog.select_item('cobter_massa_dagua_a',estado.f2)
         decided=len(estado.decisoes)
@@ -1118,23 +1119,23 @@ def copia(value):
 
 def item_campo_a_campo(estado,servidor_falso):
     """Item de merge com três diferenças: `nome` mudado dos dois lados (conflito),
-    `tipo_massa_dagua` mudado só no bloco e a geometria mudada só na atividade.
-    No merge o bloco é `ours` (deles) e a atividade `theirs` (meu)."""
+    `tipo_massa_dagua` mudado só no lote e a geometria mudada só na atividade.
+    No merge o lote é `ours` (deles) e a atividade `theirs` (meu)."""
     base={'id':estado.f1,'properties':{'nome':'Lago A','tipo_massa_dagua':1,'subfase_id':7},'geometry':servidor_falso.square(-51.0,-30.0)}
-    bloco=dict(copia(base),properties={'nome':'Lago A do bloco','tipo_massa_dagua':2,'subfase_id':7})
+    lote=dict(copia(base),properties={'nome':'Lago A do lote','tipo_massa_dagua':2,'subfase_id':7})
     atividade=dict(copia(base),properties={'nome':'Lago A da atividade','tipo_massa_dagua':1,'subfase_id':7},
                    geometry=servidor_falso.square(-51.002,-30.0))
     return {'dataset':'cobter_massa_dagua_a','feature_id':estado.f1,'status':'conflict',
-            'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],'base':base,'ours':bloco,'theirs':atividade,'result':None}
+            'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],'base':base,'ours':lote,'theirs':atividade,'result':None}
 
 
 def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
-    """Tela de conflitos campo a campo, "Atualizar com o bloco" e "Conflitos pendentes".
+    """Tela de conflitos campo a campo, "Atualizar com o lote" e "Conflitos pendentes".
 
     Como reprova o código anterior: a tela antiga não tem a tabela de campos
     (`fields`, `set_choice`, `decide_composed`) nem a prévia no mapa (`preview`),
     e abre com 900x600, maior que a tela de 800x600 do QGIS sem interface; o
-    painel antigo esconde "Atualizar com o bloco" (PULL_ROUTE_AVAILABLE falso) e
+    painel antigo esconde "Atualizar com o lote" (PULL_ROUTE_AVAILABLE falso) e
     responde "O SAP ainda não oferece a atualização", sem pedido ao SAP; o painel
     aberto pelo controlador não tinha "Conflitos pendentes" (sem `conflicts`)."""
     from qgis.core import QgsCoordinateReferenceSystem
@@ -1159,15 +1160,15 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
         return dialog
 
     # 1. A tabela campo a campo, as escolhas iniciais e o tamanho ----------------------
-    estado.sessao_repo=estado.bloco
+    estado.sessao_repo=estado.lote
     item=item_campo_a_campo(estado,servidor_falso)
     dialog=aberta(item)
     check('tela de conflitos: uma linha por campo e a da geometria',
           getattr(dialog,'rows',None)==['nome','tipo_massa_dagua','subfase_id','$geometry'],getattr(dialog,'rows',None))
-    check('escolhas iniciais: conflito fica no meu, o campo que só o bloco mudou vem do bloco, a geometria que só eu mudei é a minha',
+    check('escolhas iniciais: conflito fica no meu, o campo que só o lote mudou vem do lote, a geometria que só eu mudei é a minha',
           dialog.choices()=={'nome':'mine','tipo_massa_dagua':'theirs','subfase_id':'mine','$geometry':'mine'},dialog.choices())
     check('campo em conflito marcado na tabela',dialog.fields.item(0,0).text()=='nome (conflito)' and
-          dialog.fields.item(0,2).text()=='Lago A da atividade' and dialog.fields.item(0,3).text()=='Lago A do bloco' and
+          dialog.fields.item(0,2).text()=='Lago A da atividade' and dialog.fields.item(0,3).text()=='Lago A do lote' and
           dialog.fields.item(0,1).text()=='Lago A',[dialog.fields.item(0,c).text() for c in range(4)])
     screen=QtWidgets.QApplication.primaryScreen().availableGeometry()
     check('a tela cabe na tela disponível (1366x768 e menores)',dialog.width()<=screen.width() and dialog.height()<=screen.height(),
@@ -1196,31 +1197,31 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
           len(resolves())==sent and dialog.notice.text()==painel.EDIT_REASON_REQUIRED and item['status']=='conflict',
           (len(resolves())-sent,dialog.notice.text()))
 
-    # 4. Composição com campo editado, campo do bloco e geometria minha: o corpo do resolve.
+    # 4. Composição com campo editado, campo do lote e geometria minha: o corpo do resolve.
     dialog.reason.setText('nome conferido em campo'); dialog.edit.click()
     decision=estado.decisoes[-1] if len(resolves())>sent else None
-    check('composição campo a campo: nome digitado, tipo do bloco, geometria da atividade',
+    check('composição campo a campo: nome digitado, tipo do lote, geometria da atividade',
           decision is not None and decision['result']['properties']=={'nome':'Lago A conferido','tipo_massa_dagua':2,'subfase_id':7} and
           decision['result']['geometry']==item['theirs']['geometry'] and decision['result']['id']==estado.f1 and
           decision['delete'] is False and decision['reason']=='nome conferido em campo',(decision,dialog.notice.text()))
 
-    # 5. Mistura sem digitação que guarda tudo o que o bloco mudou: justificativa
+    # 5. Mistura sem digitação que guarda tudo o que o lote mudou: justificativa
     # opcional, vai o resumo da composição. (Desde 2026-12-03, a mistura que descarta
-    # a mudança do bloco num campo exige justificativa: ver justificativa_ao_descartar.)
+    # a mudança do lote num campo exige justificativa: ver justificativa_ao_descartar.)
     dialog=aberta(item)
     dialog.set_choice('nome','theirs'); dialog.edit.click()
     decision=estado.decisoes[-1]
     check('mistura dos lados sem digitar: grava, com "Composição por campo (sem justificativa)" e o resumo',
-          decision['result']['properties']=={'nome':'Lago A do bloco','tipo_massa_dagua':2,'subfase_id':7} and
+          decision['result']['properties']=={'nome':'Lago A do lote','tipo_massa_dagua':2,'subfase_id':7} and
           decision['result']['geometry']==item['theirs']['geometry'] and
           decision['reason'].startswith(painel.COMPOSED_UNJUSTIFIED+': ') and 'outra: nome' in decision['reason'],decision)
 
-    # 6. Geometria do bloco com os campos meus: a geometria é escolha à parte.
+    # 6. Geometria do lote com os campos meus: a geometria é escolha à parte.
     dialog=aberta(item)
     dialog.set_choice('tipo_massa_dagua','mine'); dialog.set_choice('$geometry','theirs')
     dialog.reason.setText('tipo conferido na imagem'); dialog.edit.click()
     decision=estado.decisoes[-1]
-    check('geometria escolhida à parte: a do bloco, com os atributos da atividade',
+    check('geometria escolhida à parte: a do lote, com os atributos da atividade',
           decision['result']['geometry']==item['ours']['geometry'] and decision['result']['properties']['nome']=='Lago A da atividade',decision)
 
     # 7. Os atalhos e a exclusão.
@@ -1228,7 +1229,7 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
     check('"Manter a minha" grava a atividade inteira (no merge, a origem)',
           estado.decisoes[-1]['result']==item['theirs'] and estado.decisoes[-1]['reason']=='o meu vale',estado.decisoes[-1])
     dialog=aberta(item); dialog.theirs.click()
-    check('"Manter tudo o deles" grava o bloco inteiro',estado.decisoes[-1]['result']==item['ours'],estado.decisoes[-1])
+    check('"Manter tudo o deles" grava o lote inteiro',estado.decisoes[-1]['result']==item['ours'],estado.decisoes[-1])
     dialog=aberta(item); sent=len(resolves())
     dialog.delete.setChecked(True); dialog.edit.click()
     check('excluir no resultado sem justificativa: recusado (nenhum lado excluiu)',len(resolves())==sent and
@@ -1249,7 +1250,7 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
 
     # 9. Depreciação: só "Aceitar a depreciação", a tabela travada.
     absent={'dataset':'cobter_massa_dagua_a','feature_id':estado.f2,'status':'conflict','only_absent':True,
-            'conflicts':[{'field':'$feature','reason':'deprecate_update','kind':'deprecate_update','message':'A feição foi depreciada no bloco.'}],
+            'conflicts':[{'field':'$feature','reason':'deprecate_update','kind':'deprecate_update','message':'A feição foi depreciada no lote.'}],
             'base':copia(estado.features['cobter_massa_dagua_a'][estado.f2]),'ours':None,
             'theirs':copia(estado.features['cobter_massa_dagua_a'][estado.f2]),'result':None}
     dialog=aberta(absent)
@@ -1277,10 +1278,10 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
           estado.decisoes[-1]['result']['properties']['tipo_massa_dagua']==1 and
           estado.decisoes[-1]['reason']=='a atividade vale',estado.decisoes[-1])
 
-    # Atualizar com o bloco ---------------------------------------------------------------
+    # Atualizar com o lote ---------------------------------------------------------------
     ctrl.qgis.getMainWindow=lambda:None
     panel=ctrl.showVersioningPanel()
-    check('painel do controlador com "Atualizar com o bloco" e "Conflitos pendentes"',
+    check('painel do controlador com "Atualizar com o lote" e "Conflitos pendentes"',
           not panel.pull.isHidden() and not panel.conflictsButton.isHidden(),(panel.pull.isHidden(),panel.conflictsButton.isHidden()))
     estado.items=[]
     target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f3)
@@ -1292,13 +1293,13 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
           panel.notice.text())
     cobter.rollBack()
 
-    changed=copia(estado.features['cobter_massa_dagua_a'][estado.f3]); changed['properties']['nome']='Lago C do bloco'
+    changed=copia(estado.features['cobter_massa_dagua_a'][estado.f3]); changed['properties']['nome']='Lago C do lote'
     estado.pull_mudancas={'cobter_massa_dagua_a':{estado.f3:changed}}
     panel.pull.click()
     names=sorted(f['nome'] for f in cobter.getFeatures())
     check('atualizar sem conflito: rota do SAP chamada e a camada relida',
           len(estado.atualizacoes)==asked+1 and estado.atualizacoes[-1]=='/api/versionamento/atividade/101/atualizar' and
-          'Lago C do bloco' in names and 'atualizado' in panel.notice.text(),(estado.atualizacoes[asked:],names,panel.notice.text()))
+          'Lago C do lote' in names and 'atualizado' in panel.notice.text(),(estado.atualizacoes[asked:],names,panel.notice.text()))
 
     # 409 do pull: abre a tela de conflitos (sessão no clone); resolvida, atualiza de novo.
     estado.items=[item_campo_a_campo(estado,servidor_falso)]; estado.sessao_repo=estado.atividade

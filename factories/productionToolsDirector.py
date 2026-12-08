@@ -36,6 +36,12 @@ class ProductionToolsDirector:
                 'widget': self.activityWidgetFactory.makeHiddenColumnsToggleWidget(controller=controller)
             },
             {
+                # "Gerar carta" e "Ferramentas de edição" (4.6.0): só na atividade
+                # de Edição em execução do próprio operador (hasData do widget).
+                'name': 'Ferramentas de Edição:',
+                'widget': self.activityWidgetFactory.makeEditionToolsWidget(controller=controller)
+            },
+            {
                 'name': 'Metadados de Edição:',
                 'widget': self.activityWidgetFactory.makeEditionMetadataWidget(controller=controller, sap=sap)
             }
