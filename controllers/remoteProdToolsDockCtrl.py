@@ -163,6 +163,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
 
         genericSelectionToolParameters = self.processingFactoryDsgTools.createProcessing('GenericSelectionToolParameters', self)
         genericSelectionToolParameters.run({})
+        # Outra UT viva do lote tocando a minha: a presença carrega sozinha (2026-12-11).
+        self.autoLotPresence()
 
         return self.productionTools
 
@@ -362,6 +364,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         if not result:
             return
         self.resetProject()
+        # "Composto automaticamente" (2026-12-11): o que o serviço compôs sem conflito no
+        # finaliza, quando o SAP mandou; sem, nada a mais, como antes.
+        self.sap.showFinishComposed()
 
     def setScaleVariables(self):
         # O SAP 3.0 manda denominador_escala null quando as folhas da unidade de
@@ -760,11 +765,25 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         result = createReviewGrid.run(param)
         return result['OUTPUT']
 
+    # As etapas que revisam (dominio.tipo_etapa do SAP): Revisão, Correção,
+    # Revisão/Correção e Revisão final. Execução e Integração não esperam a grade.
+    REVIEW_STEP_TYPES = (2, 3, 4, 5)
+
     def _warnReviewGrid(self, text):
         # Aviso sem caixa modal: a ferramenta de revisão carrega junto com as
-        # camadas, também nas atividades que não revisam.
+        # camadas, também nas atividades que não revisam. Fora das etapas que
+        # revisam a falta da grade não é aviso: fica só no log (o SAP Operador
+        # não versionado sai calado sem a camada em qualquer etapa).
         self.reviewGridGap = text
-        core.QgsMessageLog.logMessage(text, camadas.LOG_TAG, core.Qgis.MessageLevel.Warning)
+        try:
+            reviewStep = self.sapActivity.getStepTypeId() in self.REVIEW_STEP_TYPES
+        except Exception:
+            reviewStep = True
+        core.QgsMessageLog.logMessage(
+            text, camadas.LOG_TAG, core.Qgis.MessageLevel.Warning if reviewStep else core.Qgis.MessageLevel.Info
+        )
+        if not reviewStep:
+            return
         try:
             utils.iface.messageBar().pushMessage('SAP Operador', text, level=core.Qgis.MessageLevel.Warning, duration=10)
         except Exception:
@@ -835,7 +854,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             somenteLeitura=self.isReadOnly(),
             pull=(lambda: self.sap.updateVersionedActivity(self.versioningPanel, onSettled=self.settleVersioningPanel)) if own else None,
             divergence=self.sap.getDivergence if own else None,
-            presence=self.sap.getLotPresence if own else None
+            presence=self.sap.getLotPresence if own else None,
+            changed=(lambda: self.showChangedAround()[1]) if own else None
         )
         if own:
             self.startDivergenceWatch()
@@ -878,13 +898,66 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             bar = utils.iface.messageBar()
             widget = bar.createMessage('Versionamento', divergence_text(answer))
             from qgis.PyQt.QtWidgets import QPushButton
+            # "Ver no mapa" (2026-12-11): "Mudou no lote ao redor" no mapa principal, sem conflito.
+            show = QPushButton('Ver no mapa')
+            show.setObjectName('dsgDivergenceMap')
+            show.setToolTip('Desenha "Mudou no lote ao redor" no mapa principal, sem abrir conflito.')
+            show.clicked.connect(lambda _=False: self.showChangedAround())
+            widget.layout().addWidget(show)
             button = QPushButton('Abrir o versionamento')
             button.setObjectName('dsgDivergenceOpen')
             button.clicked.connect(lambda _=False: self.showVersioningPanel())
             widget.layout().addWidget(button)
+            self.divergenceBarWidget = widget
             bar.pushWidget(widget, core.Qgis.MessageLevel.Warning, 0)
+        except Exception as error:
+            core.QgsMessageLog.logMessage('Aviso de divergência não mostrado na barra: {0}'.format(error),
+                                          'SAP Versionamento', core.Qgis.MessageLevel.Warning)
+
+    def showChangedAround(self):
+        """"Ver no mapa": o que o lote mudou ao redor da UT (`divergencia/feicoes`) no mapa
+        principal, no grupo "Mudou no lote ao redor", sem conflito nenhum; o mesmo botão de
+        novo troca as camadas. Devolve (linhas, frase); a frase vai à barra de mensagens."""
+        from SAP_Operador.modules.versionamento.conflitos import atividade, mapa
+        from SAP_Operador.modules.versionamento.painel import connection_for
+        try:
+            client = connection_for(self.getVersioningServiceBase()).client
+            if getattr(self, 'changedContext', None) is None:
+                self.changedContext = mapa.MainMapContext(utils.iface.mapCanvas())
+            rows, text = atividade.show_changed_around(client, self.sap.conflictContext(), self.changedContext, utils.iface)
+        except Exception as error:
+            rows, text = None, 'O que mudou no lote ao redor não foi lido: {0}'.format(error)
+        try:
+            utils.iface.messageBar().pushMessage(
+                'Versionamento', text, core.Qgis.MessageLevel.Info if rows is not None else core.Qgis.MessageLevel.Warning, 8
+            )
         except Exception:
             pass
+        return rows, text
+
+    def autoLotPresence(self):
+        """Ao iniciar a atividade (2026-12-11): a "Presença no lote" carrega sozinha quando
+        outra UT viva do lote toca a minha, com o aviso discreto na barra ("Sd Souza está
+        editando a UT vizinha."), sem janela e sem trocar a camada ativa. Rota ausente, pacote
+        sem lote ou sem UT: nada na tela, o motivo no log. Devolve os nomes, ou []."""
+        if not self.isVersionedActivity() or self.isReadOnly() or self.externalSession:
+            return []
+        from SAP_Operador.modules.versionamento.conflitos import atividade
+        try:
+            answer = self.sap.getLotPresence()
+            names = atividade.presence_neighbours(answer, self.sap.conflictContext())
+            if not names:
+                return []
+            atividade.show_presence_quietly(answer, utils.iface)
+        except Exception as error:
+            core.QgsMessageLog.logMessage('Presença no lote não lida ao iniciar: {0}'.format(error),
+                                          'SAP Versionamento', core.Qgis.MessageLevel.Info)
+            return []
+        try:
+            utils.iface.messageBar().pushMessage('Versionamento', atividade.presence_text(names), core.Qgis.MessageLevel.Info, 10)
+        except Exception:
+            pass
+        return names
 
     def confirmConflictPreview(self):
         """Antes de finalizar: a prévia de conflitos do SAP. True segue para o finalizar;
@@ -904,8 +977,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         if answer.get('atualizado'):
             from SAP_Operador.modules.versionamento import painel
             painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
-        # `avisado`: o operador parou de esperar a barra, que já avisou.
-        if not answer.get('avisado'):
+        # `avisado`: o operador parou de esperar a barra, que já avisou; `compostasMostradas`:
+        # a janela "Composto automaticamente" já disse a mensagem.
+        if not answer.get('avisado') and not answer.get('compostasMostradas'):
             show = (self.showErrorMessageBox if answer.get('erro') else
                     self.showWarningMessageBox if answer.get('aviso') else self.showInfoMessageBox)
             show(self.productionTools, 'Aviso', answer.get('mensagem') or 'Atualização pedida.')

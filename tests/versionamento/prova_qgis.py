@@ -75,8 +75,11 @@ Cenários:
   `validacao_bloqueia`, `aplicar_filtrados`, `revisado_persistente`,
   `divergencia_e_previa`, `presenca`, `somente_leitura` e `recibo`; e o painel
   encaixado (decisões do chefe de 2026-12-11): `painel_encaixado`,
-  `resultado_composto`, `mudou_ao_redor` e `finalizar_pelo_painel`. Cada um
-  diz no cabeçalho como reprova o código anterior.
+  `resultado_composto`, `mudou_ao_redor` e `finalizar_pelo_painel`; e o
+  acompanhamento do versionamento (obra de 2026-12-11): `composto_automatico`,
+  `divergencia_por_classe`, `presenca_ao_iniciar`, `motivos_do_complementar` e
+  `revisao_so_nas_etapas_de_revisao`, com as capturas em
+  `SAP_PROVA_CAPTURA`. Cada um diz no cabeçalho como reprova o código anterior.
 - Pendências decididas pelo chefe em 2026-12-05, em `prova_pendencias.py` (o
   mesmo comando, com o nome do cenário): `fila_vazia` (D8),
   `estatistica_regras` (D10), `finalizar_sem_salvar`, `microcontrole_fila`

@@ -38,6 +38,11 @@ class RemoteSapCtrl(SapCtrl):
         # (o controlador do painel de produção põe aqui o `resetProject`); recebe a
         # mensagem do SAP.
         self.afterEndActivity = None
+        # "Composto automaticamente" (2026-12-11): as composições do último finaliza
+        # concluído, as da sessão de conflito aceita e a janela aberta.
+        self.lastFinish = None
+        self.acceptedMerged = None
+        self.composedDialog = None
 
     def setupActivityDataModel(self, data):
         # O login e a senha do SAP não entram mais no pacote: serviam de
@@ -199,7 +204,7 @@ class RemoteSapCtrl(SapCtrl):
         # fecha). "Finalizar" no painel, aceito só com zero pendente, chama o finaliza
         # de novo (`finishAfterConflicts`). Fechar o painel mantém a atividade em execução.
         try:
-            return self.sapApi.endActivity(data)
+            return self._postFinish(data)
         except VersioningConflict as conflict:
             opened = self.resolveVersioningConflict(
                 conflict.answer, action='Finalizar', onAccepted=lambda: self.finishAfterConflicts(data)
@@ -233,9 +238,102 @@ class RemoteSapCtrl(SapCtrl):
             return None
         if callable(self.afterEndActivity):
             self.afterEndActivity(message)
-        else:
+            self.showFinishComposed(parent)
+        elif not self.showFinishComposed(parent):
             self.showInfoMessageBox(parent, 'Aviso', message or 'Atividade finalizada.')
         return message
+
+    def _postFinish(self, data):
+        """O `POST /distribuicao/finaliza` como o `sapApi.endActivity`, guardando o `dados` da
+        resposta: o SAP manda nele as composições automáticas (`compostas`, `contagens`), que
+        a janela "Composto automaticamente" mostra depois que o projeto se limpa. A geometria
+        de cada composta sai das camadas abertas AGORA, antes da limpeza, para "aproximar"
+        valer depois. Devolve a mensagem do SAP."""
+        response = self.sapApi.httpPostJson(
+            url='{0}/distribuicao/finaliza'.format(self.sapApi.getServer()), postData=data
+        )
+        body = response.json() or {}
+        self.lastFinish = None
+        try:
+            self.lastFinish = self.composedResult(body, origin='Finalizar', attach=True)
+            if self.lastFinish:
+                self.lastFinish['mensagem'] = body.get('message')
+        except Exception as error:
+            from qgis.core import QgsMessageLog, Qgis
+            QgsMessageLog.logMessage('Composições do finaliza não lidas ({0}).'.format(error),
+                                     'SAP Versionamento', Qgis.MessageLevel.Warning)
+        return body['message']
+
+    # A janela "Composto automaticamente" (lacuna 1 da obra de acompanhamento, 2026-12-11) ----
+
+    def keepMerged(self, dialog):
+        """Ao aceitar o painel de conflitos: guarda os itens que o serviço compôs sozinho na
+        sessão (`merged`, que a lista de decisão não mostra) para a janela de composições do
+        pedido que o aceite repete. Roda antes do `onAccepted`."""
+        from SAP_Operador.modules.versionamento.conflitos import atividade
+        resolver = getattr(dialog, 'resolver', None)
+        items = list(getattr(resolver, 'merged', None) or [])
+        try:
+            sides = resolver.sides() if items else None
+            rows = [atividade.merged_row(item, sides, resolver.spec) for item in items]
+        except Exception as error:
+            from qgis.core import QgsMessageLog, Qgis
+            QgsMessageLog.logMessage('Composições da sessão não lidas ({0}).'.format(error),
+                                     'SAP Versionamento', Qgis.MessageLevel.Warning)
+            rows = []
+        self.acceptedMerged = {'atividade_id': self.activityDataModel.getId(), 'linhas': rows}
+
+    def takeMerged(self):
+        """As composições da sessão aceita desta atividade (consumidas), ou []."""
+        kept = getattr(self, 'acceptedMerged', None)
+        self.acceptedMerged = None
+        if not kept or kept.get('atividade_id') != self.activityDataModel.getId():
+            return []
+        return kept.get('linhas') or []
+
+    def composedResult(self, answer, origin='Atualizar', attach=False):
+        """{'linhas', 'contagens', 'origem'} das composições de uma resposta de sucesso do SAP
+        (`dados.compostas`, ou `dados.versionamento.compostas` no finaliza) com as da sessão
+        aceita; None quando não há nenhuma (SAP anterior sem `compostas` e sem itens `merged`)."""
+        from SAP_Operador.modules.versionamento.conflitos import atividade
+        compositions, counts = atividade.answer_compositions(answer)
+        rows = atividade.composed_rows(compositions, self.takeMerged())
+        if attach and rows:
+            atividade.attach_geometries(rows)
+        if not rows:
+            return None
+        return {'linhas': rows, 'contagens': counts, 'origem': origin}
+
+    def showComposed(self, result, message='', parent=None):
+        """Abre a janela "Composto automaticamente" (sem modal) e devolve-a; None sem linhas."""
+        if not result or not result.get('linhas'):
+            return None
+        from SAP_Operador.modules.versionamento.conflitos.atividade import ComposedDialog
+        old = getattr(self, 'composedDialog', None)
+        if old is not None:
+            try:
+                old.close()
+            except RuntimeError:
+                pass
+        try:
+            from qgis.utils import iface
+        except ImportError:
+            iface = None
+        self.composedDialog = ComposedDialog(
+            parent or self.qgis.getMainWindow(), result['linhas'], message, result.get('contagens'),
+            self.pullParent(), iface
+        )
+        self.composedDialog.show()
+        return self.composedDialog
+
+    def showFinishComposed(self, parent=None):
+        """Depois do finaliza concluído (e do projeto limpo): a janela das composições, quando o
+        SAP as mandou. Devolve a janela ou None."""
+        result = getattr(self, 'lastFinish', None)
+        self.lastFinish = None
+        if not result:
+            return None
+        return self.showComposed(result, result.get('mensagem') or 'Atividade finalizada.', parent)
 
     def _versioningClient(self):
         """(cliente do repasse, seção `versionamento` do pacote) da atividade aberta."""
@@ -277,6 +375,11 @@ class RemoteSapCtrl(SapCtrl):
             action,
             atividade=self.conflictContext()
         )
+        # As composições automáticas da sessão (2026-12-11), guardadas ANTES do `onAccepted`,
+        # que repete o pedido: os slots rodam na ordem em que foram ligados.
+        self.acceptedMerged = None
+        dialog = self.conflictDialog
+        dialog.accepted.connect(lambda: self.keepMerged(dialog))
         if callable(onAccepted):
             self.conflictDialog.accepted.connect(onAccepted)
         if callable(onRejected):
@@ -346,11 +449,23 @@ class RemoteSapCtrl(SapCtrl):
                 dados = (response.json() or {}).get('dados') or {}
             except ValueError:
                 dados = {}
-            return {
+            answer = {
                 'atualizado': True, 'erro': False, 'dados': dados,
                 'mensagem': ('Lote atualizado com a base; as camadas da integração foram relidas.' if self.isIntegration() else
                              'Clone atualizado com o lote; as camadas da atividade foram relidas.')
             }
+            # "Composto automaticamente" (2026-12-11): o que o serviço compôs sem conflito,
+            # do SAP (`dados.compostas`) e da sessão aceita; sem nenhuma, a mensagem de sempre.
+            # `compostasMostradas` diz a quem recebe a resposta que a janela já a disse.
+            try:
+                result = self.composedResult({'dados': dados}, origin='Atualizar')
+                if self.showComposed(result, answer['mensagem'], parent) is not None:
+                    answer['compostasMostradas'] = True
+            except Exception as error:
+                from qgis.core import QgsMessageLog, Qgis
+                QgsMessageLog.logMessage('Janela das composições não aberta ({0}).'.format(error),
+                                         'SAP Versionamento', Qgis.MessageLevel.Warning)
+            return answer
 
     @staticmethod
     def _settled(answer, onSettled):

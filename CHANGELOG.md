@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 4.8.0
+
+Novas funcionalidades:
+- "Composto automaticamente": depois do "Atualizar com o lote" e do "Finalizar" com sucesso, uma janela (sem modal) lista o que o serviço compôs sozinho, sem conflito. Cada linha traz o número e o rótulo da feição como o painel de conflito (nome original ou classe legível), a classe, a operação, o que veio de mim e o que veio do lote ("da base" na integração); a geometria composta pelos trechos dos dois lados (`metodo_geometria` 'ancestral_segments_v1' do SAP, ou `geometry_method` do item da sessão) aparece nas duas colunas, "geometria (trecho seu)" e "geometria (trecho do lote)"; o lado sem campo mudado mostra "-", com a dica "O lote não mudou campo desta feição.". Clicar numa linha aproxima o mapa principal da feição, também depois do Finalizar, porque a geometria é guardada antes de o projeto se limpar. A lista vem de `dados.compostas` (no finaliza, também de `dados.versionamento`), com as contagens do SAP, e dos itens `merged` da sessão de conflito aceita, que antes eram descartados; a linha do SAP e a da sessão da mesma feição se fundem campo a campo. A operação do SAP (`inclusao`, `alteracao`, `exclusao`) sai acentuada, e a feição sem nome leva a classe legível e o id curto, nunca o rótulo "<tabela> <id>" do SAP. Sem nenhum dos dois (SAP anterior), fica a mensagem de sempre.
+- O aviso âmbar "O lote mudou N feições na sua área" (na barra de mensagens e no painel do versionamento) traz a contagem por classe (`by_class`) e o botão "Ver no mapa", que desenha "Mudou no lote ao redor" (rota `divergencia/feicoes`) no mapa principal, só leitura, sem abrir conflito nenhum.
+- A "Presença no lote" carrega sozinha ao iniciar a atividade quando outra UT viva do lote toca a minha, com o aviso discreto na barra ("Sd Souza está editando a UT vizinha."), sem janela e sem trocar a camada ativa.
+- Os motivos do merge complementar (sempre ligado no SAP) ganham tipo e texto em português e nunca caem em "Outro conflito": `invalid_result_geometry:repeated_vertex` e `invalid_result_geometry:not_simple` ("Geometria inválida": "a composição dos trechos repetiria um vértice" / "faria a linha se cruzar"), `simplicity_budget_exceeded` ("Geometria concorrente", "grande demais para compor sozinho"), `unsupported_complementary_geometry` (multiparte) e as demais recusas do núcleo (anel, furo, orientação, coordenada inválida). Motivo de geometria que esta versão não conhece sai em português, com o código do serviço entre parênteses.
+
+Correções:
+- A ferramenta de revisão sem a classe `aux_grid_revisao_a` no repositório só avisa na barra ("Ferramenta de revisão não carregada") nas etapas que revisam (Revisão, Correção, Revisão/Correção e Revisão final). Na Execução e na Integração, onde a grade não é esperada, o motivo fica só no log, em nível de informação, como no SAP Operador não versionado, que sai calado sem a camada.
+
 ## 4.7.0
 
 Mudanças de comportamento:

@@ -19,7 +19,8 @@ from types import SimpleNamespace
 SCENARIOS=('arvore_e_teclado','justificativa_ao_descartar','mudar_decisao','ambas_na_inclusao','ambas_lado_renumerado','sentido_inverter',
            'editar_no_mapa','validacao_bloqueia','aplicar_filtrados','revisado_persistente','divergencia_e_previa',
            'presenca','somente_leitura','recibo','painel_encaixado','resultado_composto','mudou_ao_redor',
-           'finalizar_pelo_painel')
+           'finalizar_pelo_painel','composto_automatico','divergencia_por_classe','presenca_ao_iniciar',
+           'motivos_do_complementar','revisao_so_nas_etapas_de_revisao')
 
 COBTER='cobter_massa_dagua_a'
 DRENAGEM='elemnat_trecho_drenagem_l'
@@ -777,8 +778,11 @@ def divergencia_e_previa(c):
     estado.divergencia={'changed':3,'by_class':{COBTER:3},'since_generation':9}
     ctrl.qgis.getMainWindow=lambda:None
     panel=ctrl.showVersioningPanel()
+    # Desde a 4.8.0 (obra de acompanhamento, 2026-12-11) o aviso traz a contagem por classe do
+    # `by_class` que o SAP já mandava e a 4.7.0 ignorava; o texto esperado mudou por isso.
     check('painel aberto: um pedido de divergência e o aviso com "Atualizar"',
-          estado.divergencias_pedidas==1 and panel.divergenceNotice.text()=='O lote mudou 3 feições na sua área desde a sua última atualização.'
+          estado.divergencias_pedidas==1 and
+          panel.divergenceNotice.text()=="O lote mudou 3 feições na sua área desde a sua última atualização: 3 em Massa d'água (área)."
           and panel.divergenceUpdate.isVisibleTo(panel),(estado.divergencias_pedidas,panel.divergenceNotice.text()))
     esperar(2500)
     check('sem relógio: parado, nenhum pedido novo',estado.divergencias_pedidas==1,estado.divergencias_pedidas)
@@ -1279,3 +1283,410 @@ def finalizar_pelo_painel(c):
           len(estado.atualizacoes)==antes+1 and respostas and respostas[-1].get('atualizado') is True,
           (estado.atualizacoes[antes:],respostas))
     estado.sessao_repo=estado.lote; sap.afterEndActivity=None
+
+
+# Acompanhamento do versionamento (obra de 2026-12-11, lacunas 1 e 7) -----------------------
+
+def desenhar(canvas,teto_ms=4000):
+    """Espera o mapa principal terminar de desenhar as camadas antes da captura. O mapa do iface
+    simulado não tem a ponte com a árvore de camadas do projeto: a ordem da árvore vai à mão."""
+    import time
+    from qgis.core import QgsProject
+    canvas.setLayers([layer for layer in QgsProject.instance().layerTreeRoot().layerOrder() if layer is not None and layer.isValid()])
+    canvas.refresh(); esperar(150); fim=time.monotonic()+teto_ms/1000.0
+    while canvas.isDrawing() and time.monotonic()<fim: esperar(100)
+    esperar(150)
+
+
+def captura(widget,nome):
+    """Grava `widget.grab()` em PNG na pasta de `SAP_PROVA_CAPTURA` (ou no temporário); devolve o caminho."""
+    import os
+    import tempfile
+    pasta=os.environ.get('SAP_PROVA_CAPTURA') or tempfile.gettempdir()
+    os.makedirs(pasta,exist_ok=True)
+    caminho=os.path.join(pasta,nome)
+    widget.grab().save(caminho)
+    return caminho
+
+
+def janela_com_barra(c,largura=1366,altura=768):
+    """A janela principal com uma barra de mensagens DE VERDADE acima do mapa (o iface simulado
+    devolve um Mock), em EPSG:4674, mostrada; devolve (janela, barra, mapa)."""
+    from qgis.PyQt.QtWidgets import QVBoxLayout,QWidget
+    from qgis.core import QgsCoordinateReferenceSystem
+    from qgis.gui import QgsMessageBar
+    window=c.iface.mainWindow(); canvas=c.iface.mapCanvas()
+    if window.centralWidget() is canvas: window.takeCentralWidget()
+    container=QWidget(); layout=QVBoxLayout(container); layout.setContentsMargins(0,0,0,0)
+    bar=QgsMessageBar(container); layout.addWidget(bar); layout.addWidget(canvas,1)
+    window.setCentralWidget(container)
+    c.iface.messageBar.return_value=bar
+    canvas.setDestinationCrs(QgsCoordinateReferenceSystem('EPSG:4674'))
+    window.resize(largura,altura); window.show(); esperar(150)
+    return window,bar,canvas
+
+
+def textos_da_barra(bar):
+    return [item.text() for item in bar.items()]
+
+
+def estado_lago_meu(c,fid,base_nome,base_tipo,nome=None,tipo=None):
+    props=lambda n,t:{'nome':n,'tipo_massa_dagua':t,'subfase_id':7}
+    feature=c.estado.features[COBTER][fid]
+    def lado(n,t): return {'id':fid,'properties':props(n,t),'geometry':copy.deepcopy(feature['geometry'])}
+    return lado(base_nome,base_tipo),lado(nome or base_nome,base_tipo),lado(base_nome,tipo if tipo is not None else base_tipo)
+
+
+def item_composto(c,fid,base_nome,base_tipo,nome_meu,tipo_lote):
+    """Um item `merged` da sessão: eu mudei o nome, o lote mudou o tipo; o serviço compôs. Na
+    orientação do merge do servidor falso, `theirs` é a minha e `ours` a do lote."""
+    base,meu,lote=estado_lago_meu(c,fid,base_nome,base_tipo,nome=nome_meu,tipo=tipo_lote)
+    resultado={'id':fid,'properties':{'nome':nome_meu,'tipo_massa_dagua':tipo_lote,'subfase_id':7},'geometry':copy.deepcopy(base['geometry'])}
+    return {'dataset':COBTER,'feature_id':fid,'status':'merged','conflicts':[],'base':base,'ours':lote,'theirs':meu,'result':resultado,
+            'ours_meta':dict(OUTRO_META),'theirs_meta':dict(MEU_META)}
+
+
+def linhas_da_janela(dialog):
+    t=dialog.table
+    return [tuple(t.item(r,col).text() for col in range(t.columnCount())) for r in range(t.rowCount())]
+
+
+def contem(canvas,geometry):
+    """O centro da caixa da geometria (no SRC do mapa, 4674 aqui) dentro da extensão do mapa principal."""
+    centro=geometry.boundingBox().center()
+    return canvas.extent().contains(centro)
+
+
+def composto_automatico(c):
+    """"Composto automaticamente" depois do Atualizar e do Finalizar (lacuna 1), com as
+    `compostas` no formato EXATO do SAP (`composicao_sap`, o de `trilha.composicao`): a janela
+    lista cada feição com o rótulo do painel de conflito (o nome; sem nome, a classe legível e o
+    id curto, nunca o "<tabela> <id>" cru do SAP), a classe, a operação acentuada ('alteracao'
+    vira "Alteração"), o que veio de mim e o que veio do lote. O `metodo_geometria`
+    'ancestral_segments_v1' diz "geometria (trecho seu)" e "geometria (trecho do lote)" nas duas
+    colunas; o lado sem campo mudado mostra "-" com a dica. A linha do SAP e o item `merged` da
+    sessão da mesma feição se fundem campo a campo (o método e a geometria que faltam no SAP vêm
+    da sessão); o `merged` que o SAP não trouxe entra no fim. Clicar aproxima o mapa principal
+    (pela caixa do SAP, ou pela geometria da sessão). Sem `compostas` e sem `merged` (SAP
+    anterior), a mensagem de sempre e nenhuma janela.
+
+    Como reprova o código anterior: o 4.7.0 descartava os itens `merged` (`all_items`) e não
+    tinha janela; o 4.8.0 antes do conserto de contrato lia `geometry_method` (não o
+    `metodo_geometria`), deixava a linha do SAP ganhar da sessão inteira, não acentuava
+    'alteracao' e mostrava o rótulo cru: a verificação da janela depois do Atualizar falha."""
+    from qgis.core import QgsGeometry,QgsProject,QgsRectangle
+    from SAP_Operador.modules.versionamento.conflitos import nucleo
+    check=c.check; estado=c.estado; sap=c.sap; ctrl=c.ctrl
+    window,bar,canvas=janela_com_barra(c)
+
+    # SAP anterior: sem `compostas` e sem sessão, a mensagem de sempre, sem janela.
+    estado.items=[]; estado.compostas=None; estado.sessao_repo=estado.atividade
+    n=len(c.log['mensagens'])
+    resposta=ctrl.settleUpdate(sap.updateVersionedActivity(None,onSettled=ctrl.settleUpdate))
+    textos=[m['texto'] for m in c.log['mensagens'][n:]]
+    check('SAP anterior (sem compostas, sem merged): a mensagem de sempre e nenhuma janela',
+          resposta.get('atualizado') is True and not resposta.get('compostasMostradas') and getattr(sap,'composedDialog',None) is None and
+          textos==['Clone atualizado com o lote; as camadas da atividade foram relidas.'],(resposta,textos))
+
+    # Atualizar com conflito: o painel resolve, e a resposta do SAP traz as compostas.
+    conflito=item_edicao(c)
+    estado.items=[conflito,item_composto(c,estado.f2,'Lago B',None,'Lago B meu',None),
+                  item_composto(c,estado.f3,'Lago C',2,'Lago C meu',3)]
+    # f2: só eu mudei (o tipo do lote igual ao original).
+    estado.items[1]['ours']=copy.deepcopy(estado.items[1]['base'])
+    estado.items[1]['result']['properties']['tipo_massa_dagua']=None
+    # f3: o serviço compôs a geometria pelo método, mas a linha do SAP veio sem ele (nem caixa);
+    # a sessão o traz, e a fusão campo a campo o guarda.
+    estado.items[2]['geometry_method']='ancestral_segments_v1'
+    # f4: sem nome, fora da sessão; o SAP manda "<tabela> <id curto>" e a caixa.
+    f4=novo_id(); caixa_f4=[-50.6,-29.6,-50.59,-29.59]
+    sf=c.servidor_falso
+    estado.compostas=[
+        sf.composicao_sap(COBTER,estado.f1,'Lago A',campos_meus=['geometria','nome'],campos_do_lote=['geometria','tipo_massa_dagua'],
+                          metodo_geometria='ancestral_segments_v1',bbox=[-51,-30,-50.99,-29.99]),
+        sf.composicao_sap('edgv.'+COBTER,estado.f2,'Lago B',campos_meus=['nome'],
+                          bbox=sf._bounds(estado.features[COBTER][estado.f2]['geometry'])),
+        sf.composicao_sap(COBTER,estado.f3,'Lago C',campos_meus=['nome','geometria'],campos_do_lote=['tipo_massa_dagua','geometria']),
+        sf.composicao_sap(COBTER,f4,None,campos_meus=['tipo_massa_dagua'],campos_do_lote=['geometria'],bbox=caixa_f4)]
+    check('o SAP falso manda o rótulo cru da feição sem nome, como o trilha.js',
+          estado.compostas[3]['rotulo']==COBTER+' '+f4[:8] and estado.compostas[0]['operacao']=='alteracao',estado.compostas[3])
+    estado.contagens=sf.contagens_sap(inseridas=1,alteradas=2,compostas=4,conflitos=1)
+    respostas=[]
+    imediata=sap.updateVersionedActivity(None,onSettled=respostas.append)
+    painel=sap.conflictDialog
+    check('Atualizar com conflito: o painel abre só com o item em conflito (os merged fora da lista de decisão)',
+          imediata.get('emConflito') and folhas(painel)==[chave_de(conflito)],(imediata,folhas(painel)))
+    painel.select_item(*chave_de(conflito)); painel.guard(lambda:painel.decide('theirs')); painel.retry.click(); esperar(200)
+    janela=getattr(sap,'composedDialog',None)
+    linhas=linhas_da_janela(janela) if janela is not None else []
+    cabecalho=[janela.table.horizontalHeaderItem(i).text() for i in range(janela.table.columnCount())] if janela is not None else []
+    check('depois do Atualizar: a janela "Composto automaticamente" com as do SAP, fundidas à sessão campo a campo',
+          janela is not None and janela.isVisible() and janela.windowTitle()=='Composto automaticamente' and
+          cabecalho==['Feição','Classe','Operação','Veio de mim','Veio do lote'] and
+          linhas==[('1. Lago A',"Massa d'água (área)",'Alteração','nome, geometria (trecho seu)',
+                    'tipo_massa_dagua, geometria (trecho do lote)'),
+                   ('2. Lago B',"Massa d'água (área)",'Alteração','nome','-'),
+                   ('3. Lago C',"Massa d'água (área)",'Alteração','nome, geometria (trecho seu)',
+                    'tipo_massa_dagua, geometria (trecho do lote)'),
+                   ('4. '+"Massa d'água (área) "+f4[:8],"Massa d'água (área)",'Alteração','tipo_massa_dagua','geometria')] and
+          janela.table.item(1,4).toolTip()=='O lote não mudou campo desta feição.',
+          (cabecalho,linhas,janela.table.item(1,4).toolTip() if janela is not None else None))
+    intro=janela.intro.text() if janela is not None else ''
+    check('o resumo diz a mensagem de sempre, quantas, as contagens do SAP, e a resposta avisa que a janela já disse',
+          intro.startswith('Clone atualizado com o lote; as camadas da atividade foram relidas. 4 feições foram compostas automaticamente') and
+          'No total: 1 inserida, 2 alteradas, 0 excluídas, 4 compostas, 1 conflito.' in intro and
+          respostas and respostas[-1].get('compostasMostradas') is True,(intro,respostas))
+    captura(janela,'composto-atualizar-janela.png'); desenhar(canvas); captura(window,'composto-atualizar-principal.png')
+    longe=QgsGeometry.fromWkt('POLYGON((-40 -10,-39 -10,-39 -9,-40 -9,-40 -10))').boundingBox()
+    f1=QgsGeometry.fromWkt('POLYGON((-51 -30,-50.99 -30,-50.99 -29.99,-51 -29.99,-51 -30))')
+    f3=nucleo.geometry_of(estado.features[COBTER][estado.f3]['geometry'])
+    g4=QgsGeometry.fromRect(QgsRectangle(*caixa_f4))
+    canvas.setExtent(longe); canvas.refresh()
+    perto_a=janela.zoom_row(0) and contem(canvas,f1)
+    canvas.setExtent(longe)
+    janela.table.cellClicked.emit(2,0); esperar(50)
+    perto_c=contem(canvas,f3) and janela.zoomed==2
+    canvas.setExtent(longe)
+    perto_d=janela.zoom_row(3) and contem(canvas,g4)
+    check('clicar aproxima o mapa principal: pela caixa do SAP, e pela geometria da sessão quando o SAP não a trouxe',
+          perto_a and perto_c and perto_d and janela.notice.text()=='Mapa aproximado de 4. '+"Massa d'água (área) "+f4[:8]+'.',
+          (perto_a,perto_c,perto_d,janela.notice.text()))
+    canvas.setExtent(longe); janela.table.cellClicked.emit(2,0); esperar(50)
+    desenhar(canvas); captura(window,'composto-aproximado-principal.png')
+    janela.close()
+
+    # Finalizar: as compostas no topo de `dados` (e em `dados.versionamento`, como o SAP manda);
+    # sem caixa (o SAP a manda nula sem geometria), a geometria guardada antes de limpar o projeto.
+    from SAP_Operador.modules.sap.widgets.endActivityDialog import EndActivityDialog
+    estado.items=[]; estado.sessao_repo=estado.lote
+    estado.compostas=[sf.composicao_sap(COBTER,estado.f2,'Lago B',campos_meus=['nome'],campos_do_lote=['tipo_massa_dagua'])]
+    estado.contagens=sf.contagens_sap(compostas=1)
+    tela=EndActivityDialog(sap,False,1); tela.nameLe.setText(sap.getUserName().lower()); tela.updateEndButton()
+    tela.show(); tela.endBtn.click(); esperar(100)
+    # O resetProject do controlador: o projeto fica sem camada nenhuma. `takeMapLayer` tira sem
+    # destruir, porque o registro da prova ainda cita camadas e o JSON dele as lê no fim.
+    project=QgsProject.instance(); guardadas=[project.takeMapLayer(l) for l in list(project.mapLayers().values())]
+    check('o projeto limpo, como depois do Finalizar',not project.mapLayers(),len(project.mapLayers()))
+    janela=sap.showFinishComposed()
+    linhas=linhas_da_janela(janela) if janela is not None else []
+    f2=nucleo.geometry_of(estado.features[COBTER][estado.f2]['geometry'])
+    canvas.setExtent(QgsGeometry.fromWkt('POLYGON((-40 -10,-39 -10,-39 -9,-40 -9,-40 -10))').boundingBox())
+    perto=janela.zoom_row(0) and contem(canvas,f2) if janela is not None else False
+    check('depois do Finalizar (projeto limpo): a janela com a composta do finaliza, e aproximar ainda vale',
+          tela.result()==1 and janela is not None and linhas==[('1. Lago B',"Massa d'água (área)",'Alteração','nome','tipo_massa_dagua')] and
+          janela.intro.text().startswith('Atividade finalizada com sucesso. 1 feição foi composta automaticamente') and perto,
+          (tela.result(),linhas,janela.intro.text() if janela else None,perto))
+    captura(janela,'composto-finalizar-janela.png')
+    janela.close(); estado.compostas=None; estado.contagens=None
+
+
+def divergencia_por_classe(c):
+    """O aviso âmbar "O lote mudou N feições" com a contagem por classe (`by_class`) na barra e
+    no painel, e "Ver no mapa", que desenha "Mudou no lote ao redor" no mapa principal sem
+    abrir conflito nenhum; 503 vira o aviso discreto.
+
+    Como reprova o código anterior: o texto ignorava `by_class` e a barra só tinha "Abrir o
+    versionamento" (sem `dsgDivergenceMap`): a primeira verificação falha."""
+    from qgis.PyQt.QtWidgets import QPushButton
+    from qgis.core import QgsProject
+    from SAP_Operador.modules.versionamento.conflitos import atividade,mapa
+    check=c.check; estado=c.estado; ctrl=c.ctrl; sf=c.servidor_falso; project=QgsProject.instance()
+    window,bar,canvas=janela_com_barra(c)
+    estado.items=[]
+    resposta={'changed':3,'by_class':{COBTER:2,DRENAGEM:1},'since_generation':9}
+    esperado=("O lote mudou 3 feições na sua área desde a sua última atualização: 2 em Massa d'água (área), "
+              "1 em Trecho de drenagem (linha).")
+    estado.mudou_ao_redor={'since_seq':40,'parent_seq':47,'truncado':False,'mudancas':[
+        {'dataset':COBTER,'feature_id':novo_id(),'operacao':'update','autor':'Sd Souza','quando':'2026-12-11T13:10:00Z',
+         'antes':{'properties':{'nome':'Lago vizinho'},'geometry':sf.square(-50.97,-29.99)},
+         'depois':{'properties':{'nome':'Lago vizinho'},'geometry':sf.square(-50.968,-29.99)}},
+        {'dataset':DRENAGEM,'feature_id':novo_id(),'operacao':'insert','autor':'Sd Souza','quando':'2026-12-11T13:12:00Z','antes':None,
+         'depois':{'properties':{'nome':'Arroio Novo'},'geometry':{'type':'LineString','coordinates':[[-50.96,-29.98],[-50.95,-29.975],[-50.94,-29.98]]}}}]}
+    ctrl.lastDivergenceShown=None
+    ctrl.showDivergence(resposta); esperar(100)
+    widget=getattr(ctrl,'divergenceBarWidget',None)
+    botao=widget.findChild(QPushButton,'dsgDivergenceMap') if widget is not None else None
+    check('barra: o aviso âmbar com a contagem por classe e "Ver no mapa" ao lado de "Abrir o versionamento"',
+          widget is not None and widget.text()==esperado and botao is not None and
+          widget.findChild(QPushButton,'dsgDivergenceOpen') is not None,(widget.text() if widget else textos_da_barra(bar)))
+    desenhar(canvas); captura(window,'divergencia-barra-principal.png')
+    pedidos=len(estado.feicoes_pedidas)
+    botao.click(); esperar(150)
+    grupo=project.layerTreeRoot().findGroup(mapa.CHANGED_NAME)
+    camadas=[l for l in project.mapLayers().values() if l.customProperty(mapa.CHANGED_PROPERTY)]
+    aviso=[t for t in textos_da_barra(bar) if t.startswith('Mudou no lote ao redor')]
+    painel_conflito=getattr(c.sap,'conflictDialog',None)
+    check('"Ver no mapa": um pedido a divergencia/feicoes com a caixa da UT, o grupo no mapa principal, sem painel de conflito',
+          len(estado.feicoes_pedidas)==pedidos+1 and estado.feicoes_pedidas[-1].get('bbox') and grupo is not None and
+          len(camadas)==2 and all(l.readOnly() for l in camadas) and painel_conflito is None and
+          aviso==['Mudou no lote ao redor: 2 feições, de Sd Souza (camadas "Mudou no lote ao redor" no mapa principal, só leitura).'],
+          (estado.feicoes_pedidas[pedidos:],[l.name() for l in camadas],textos_da_barra(bar)))
+    desenhar(canvas); captura(window,'divergencia-ver-no-mapa-principal.png')
+    botao.click(); esperar(100)
+    camadas=[l for l in project.mapLayers().values() if l.customProperty(mapa.CHANGED_PROPERTY)]
+    check('"Ver no mapa" de novo: troca as camadas, sem duplicar o grupo',
+          len(camadas)==2 and len([g for g in project.layerTreeRoot().findGroups() if g.name()==mapa.CHANGED_NAME])==1,
+          [l.name() for l in camadas])
+
+    estado.divergencia=resposta
+    ctrl.qgis.getMainWindow=lambda:None
+    panel=ctrl.showVersioningPanel()
+    check('painel do versionamento: o mesmo texto por classe e "Ver no mapa" visível',
+          panel.divergenceNotice.text()==esperado and panel.divergenceMap.isVisibleTo(panel),
+          (panel.divergenceNotice.text(),panel.divergenceMap.isVisibleTo(panel)))
+    panel.resize(620,260); panel.show(); esperar(100)
+    captura(panel,'divergencia-painel.png')
+    estado.mudou_ao_redor=503
+    panel.divergenceMap.click(); esperar(100)
+    check('"Ver no mapa" com o serviço fora (503): o aviso discreto no painel, nada em vermelho',
+          panel.notice.text()==atividade.CHANGED_UNAVAILABLE[503] and '#a23434' not in panel.notice.styleSheet(),
+          (panel.notice.text(),panel.notice.styleSheet()))
+    panel.close(); estado.mudou_ao_redor=None; estado.divergencia=None
+    if hasattr(ctrl,'divergenceWatch') and ctrl.divergenceWatch is not None: ctrl.divergenceWatch.stop()
+
+
+def presenca_ao_iniciar(c):
+    """A presença no lote carrega sozinha ao iniciar a atividade quando outra UT viva toca a
+    minha, com o aviso discreto na barra ("Sd Souza está editando a UT vizinha."), sem janela e
+    sem trocar a camada ativa; a UT que não toca não liga nada; sem a rota, nada na tela.
+
+    Como reprova o código anterior: a presença só vinha no clique do painel: depois do
+    `loadDockWidget`, nenhuma camada "Presença no lote" e nenhum pedido à rota."""
+    from qgis.PyQt.QtWidgets import QApplication,QDockWidget
+    from types import SimpleNamespace
+    from SAP_Operador.modules.versionamento.conflitos import mapa
+    from qgis.core import QgsProject
+    check=c.check; estado=c.estado; ctrl=c.ctrl
+    window,bar,canvas=janela_com_barra(c)
+    minha=contexto(c).activity_id
+    def ut(ut_id,atividade_id,operador,x0,x1):
+        return {'type':'Feature','geometry':{'type':'Polygon','coordinates':[[[x0,-30.02],[x1,-30.02],[x1,-29.95],[x0,-29.95],[x0,-30.02]]]},
+                'properties':{'ut_id':ut_id,'atividade_id':atividade_id,'operador':operador,'n_salvamentos':3,
+                              'ultimo_salvamento':'2026-12-11T13:05:00Z'}}
+    # O início da atividade sem a barra de estilos, os atalhos e o painel montado pelo diretor
+    # (este controlador não tem o `main.py`): o resto do `loadDockWidget` é o de verdade.
+    ctrl.loadShortcuts=lambda:None; ctrl.loadChangeStyleTool=lambda *a:None
+    ctrl.guiFactory=SimpleNamespace(makeRemoteProductionToolsDock=lambda controller,sap:QDockWidget())
+    ctrl.processingFactoryDsgTools=SimpleNamespace(createProcessing=lambda *a:SimpleNamespace(run=lambda *b:None))
+    ativa=c.layers[COBTER]; c.iface.activeLayer.return_value=ativa; c.iface.setActiveLayer.reset_mock()
+    def iniciar():
+        antes=len(estado.pedidos)
+        ctrl.loadDockWidget(c.sap.getActivity()); esperar(100)
+        return [p['path'] for p in estado.pedidos[antes:] if p['path'].endswith('/presenca')]
+
+    # A UT que não toca a minha: nada liga.
+    estado.presenca={'type':'FeatureCollection','features':[ut(1,minha,'Sd Teste',-51.02,-50.9),ut(3,903,'Cb Lima',-50.5,-50.4)]}
+    pedidos=iniciar()
+    check('UT viva que não toca a minha: um pedido à presença, nenhuma camada, nenhum aviso',
+          pedidos==['/api/versionamento/lote/12/presenca'] and mapa.find_presence_layer() is None and not textos_da_barra(bar),
+          (pedidos,textos_da_barra(bar)))
+    # Sem a rota: nada na tela, nenhuma caixa.
+    estado.presenca=None; n=len(c.log['mensagens'])
+    iniciar()
+    check('SAP sem a rota de presença: nada na tela e nenhuma caixa',
+          mapa.find_presence_layer() is None and not textos_da_barra(bar) and len(c.log['mensagens'])==n,c.log['mensagens'][n:])
+    # A vizinha encosta na minha (a borda x = -50.9).
+    estado.presenca={'type':'FeatureCollection','features':[ut(1,minha,'Sd Teste',-51.02,-50.9),ut(2,902,'Sd Souza',-50.9,-50.85),
+                                                            ut(3,903,'Cb Lima',-50.5,-50.4)]}
+    modais=QApplication.activeModalWidget()
+    pedidos=iniciar()
+    layer=mapa.find_presence_layer()
+    operadores=sorted(f['operador'] for f in layer.getFeatures()) if layer else []
+    raiz=QgsProject.instance().layerTreeRoot()
+    check('UT vizinha viva: a "Presença no lote" carrega sozinha, no alto da árvore, com as UTs do lote',
+          pedidos==['/api/versionamento/lote/12/presenca'] and layer is not None and layer.readOnly() and
+          operadores==['Cb Lima','Sd Souza','Sd Teste'] and raiz.children()[0].layerId()==layer.id(),(pedidos,operadores))
+    check('aviso discreto na barra, sem janela e sem trocar a camada ativa',
+          textos_da_barra(bar)==['Sd Souza está editando a UT vizinha.'] and modais is None and QApplication.activeModalWidget() is None and
+          c.iface.setActiveLayer.call_count==0,(textos_da_barra(bar),c.iface.setActiveLayer.call_args_list))
+    canvas.setExtent(layer.extent()); canvas.refresh(); esperar(200)
+    desenhar(canvas); captura(window,'presenca-ao-iniciar-principal.png')
+
+
+MOTIVOS_DO_COMPLEMENTAR=(
+    'overlapping_segment_edits','point_position_conflict','no_common_anchor','unsupported_complementary_geometry',
+    'invalid_result_geometry:repeated_vertex','invalid_result_geometry:not_simple','simplicity_budget_exceeded',
+    'geometry_type_conflict','ambiguous_orientation','vertex_budget_exceeded','request_budget_exceeded','no_common_ring_anchor',
+    'insufficient_orientation_anchors','non_monotone_alignment','repeated_coordinate_ambiguity','ambiguous_hole_pairing',
+    'hole_overlap_budget_exceeded','hole_pair_budget_exceeded','invalid_coordinates','invalid_polygon_coordinates',
+    'invalid_ring_coordinates','invalid_ring_closure','invalid_ring_area','too_few_vertices','too_few_ring_vertices','empty_ring',
+    'empty_polygon','invalid_position','invalid_ordinate','invalid_dimension','mixed_dimension')
+
+
+def motivos_do_complementar(c):
+    """Os motivos do merge complementar (sempre ligado no SAP desde 2026-12-11; os da recusa
+    de `merge_geometry` em nucleo/src/geometry.rs e polygon.rs) nunca caem em "Outro conflito"
+    e sempre se leem em português, com e sem o `kind`; os quatro que o coordenador da obra
+    nomeou têm o texto exato.
+
+    Como reprova o código anterior: `unsupported_complementary_geometry`,
+    `invalid_result_geometry:not_simple` e `simplicity_budget_exceeded` saíam com o código
+    cru do serviço no texto do conflito."""
+    from SAP_Operador.modules.versionamento import painel
+    from SAP_Operador.modules.versionamento.conflitos import nucleo
+    check=c.check; tipos={}; crus=[]
+    for motivo in MOTIVOS_DO_COMPLEMENTAR:
+        stem=motivo.split(':',1)[0]
+        for kind in (stem,None):
+            tipos[(motivo,kind)]=nucleo.reason_kind('$geometry',motivo,kind)
+            texto=painel.conflict_text({'field':'$geometry','reason':motivo,'kind':kind})
+            if stem in texto or not texto.startswith('Geometria: '): crus.append((motivo,kind,texto))
+    outros=[k for k,v in tipos.items() if v=='outro']
+    check('nenhum motivo do complementar cai em "Outro conflito", com e sem o kind',not outros,outros)
+    check('nenhum texto de conflito com o código cru do serviço',not crus,crus)
+    textos={m:painel.conflict_text({'field':'$geometry','reason':m,'kind':m.split(':',1)[0]}) for m in
+            ('invalid_result_geometry:repeated_vertex','invalid_result_geometry:not_simple','simplicity_budget_exceeded',
+             'unsupported_complementary_geometry')}
+    check('os nomeados: "repetiria um vértice", "faria a linha se cruzar", "grande demais para compor sozinho" e a multiparte',
+          textos=={'invalid_result_geometry:repeated_vertex':'Geometria: a composição dos trechos repetiria um vértice. Decida pela resolução.',
+                   'invalid_result_geometry:not_simple':'Geometria: a composição dos trechos faria a linha se cruzar. Decida pela resolução.',
+                   'simplicity_budget_exceeded':('Geometria: as duas edições mudaram a geometria, e a edição é grande demais para compor '
+                                                 'sozinho.'),
+                   'unsupported_complementary_geometry':('Geometria: as duas edições mudaram a geometria, e a composição por trechos '
+                                                         'não se aplica a este tipo (multiparte).')} and
+          tipos[('invalid_result_geometry:not_simple','invalid_result_geometry')]=='invalida' and
+          tipos[('simplicity_budget_exceeded','simplicity_budget_exceeded')]=='geometria',(textos,))
+
+
+def revisao_so_nas_etapas_de_revisao(c):
+    """A grade de revisão ausente do repositório (sem `aux_grid_revisao_a`) só AVISA na barra
+    nas etapas que revisam (Revisão, Correção, Revisão/Correção, Revisão final); na Execução e
+    na Integração fica no log, em nível de informação, como o SAP Operador não versionado, que
+    sai calado sem a camada. Nas duas, o motivo fica em `reviewGridGap`.
+
+    Como reprova o código anterior: o aviso "Ferramenta de revisão não carregada" ia à barra em
+    qualquer etapa, e a Execução (tipo 1) o mostrava."""
+    from qgis.core import Qgis,QgsApplication
+    check=c.check; ctrl=c.ctrl
+    window,bar,canvas=janela_com_barra(c)
+    ctrl.sapActivity=c.sap.getActivity()
+    sem_grade={**ctrl.sapActivity.getVersioning()}
+    sem_grade['datasets']=[d for d in sem_grade.get('datasets') or [] if d.get('nome')!='aux_grid_revisao_a']
+    ctrl.sapActivity.getVersioning=lambda:sem_grade
+    ctrl.qgis.getLoadedVectorLayers=lambda:[]
+    registro=[]
+    # O QGIS 4.2.1 emite só o messageReceivedWithFormat (como em prova_qgis).
+    mensagens=QgsApplication.messageLog()
+    if hasattr(mensagens,'messageReceivedWithFormat'):
+        sinal=mensagens.messageReceivedWithFormat; anotar=lambda texto,tag,nivel,fmt:registro.append((tag,nivel,texto))
+    else:
+        sinal=mensagens.messageReceived; anotar=lambda texto,tag,nivel:registro.append((tag,nivel,texto))
+    sinal.connect(anotar)
+    resultado={}
+    try:
+        for tipo in (1,6,2,3,4,5):
+            bar.clearWidgets(); registro.clear(); ctrl.reviewGridGap=None
+            ctrl.sapActivity.getStepTypeId=lambda tipo=tipo:tipo
+            ctrl._loadVersionedReviewTool(); esperar(20)
+            aviso=[t for t in textos_da_barra(bar) if 'Ferramenta de revisão não carregada' in t]
+            log=[nivel for tag,nivel,texto in registro if 'Ferramenta de revisão não carregada' in texto]
+            resultado[tipo]=(len(aviso),log,bool(ctrl.reviewGridGap))
+    finally:
+        sinal.disconnect(anotar)
+    # Na barra, o QgsMessageBar repete a mensagem no log: o aviso aparece lá uma ou duas vezes.
+    calado=(0,[Qgis.MessageLevel.Info],True)
+    avisa=lambda r:r[0]==1 and r[1] and set(r[1])=={Qgis.MessageLevel.Warning} and r[2]
+    check('Execução e Integração sem a grade: nada na barra, só o log em nível de informação',
+          resultado[1]==calado and resultado[6]==calado,resultado)
+    check('Revisão, Correção, Revisão/Correção e Revisão final sem a grade: o aviso na barra e no log',
+          all(avisa(resultado[t]) for t in (2,3,4,5)),resultado)

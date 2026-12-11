@@ -167,6 +167,25 @@ def _id():
     return str(uuid.uuid4())
 
 
+def composicao_sap(dataset,feature_id,nome=None,operacao='alteracao',campos_meus=(),campos_do_lote=(),
+                   metodo_geometria=None,bbox=None):
+    """Um item de `compostas` EXATAMENTE como `trilha.composicao` do controle_acervo
+    (server/src/versionamento/trilha.js) o monta: `rotulo` é o nome ou "<tabela> <id curto>",
+    `operacao` 'inclusao', 'alteracao' ou 'exclusao' sem acento, a geometria nos campos como
+    'geometria', o método em `metodo_geometria` (nulo fora do método) e a `bbox`
+    [xmin, ymin, xmax, ymax] na coordenada da classe (nula sem geometria)."""
+    rotulo=nome or (str(dataset).split('.')[-1]+' '+str(feature_id)[:8]).strip()
+    return {'dataset':dataset,'feature_id':feature_id,'rotulo':rotulo,'operacao':operacao,
+            'campos_meus':list(campos_meus),'campos_do_lote':list(campos_do_lote),
+            'metodo_geometria':metodo_geometria,'bbox':list(bbox) if bbox else None}
+
+
+def contagens_sap(inseridas=0,alteradas=0,excluidas=0,compostas=0,conflitos=0,parcial=False):
+    """As `contagens` da colheita do SAP (`trilha.colher`), com o `parcial`."""
+    return {'inseridas':inseridas,'alteradas':alteradas,'excluidas':excluidas,'compostas':compostas,
+            'conflitos':conflitos,'parcial':parcial}
+
+
 class Estado:
     """Repositórios, feições, sessões e o registro de tudo que chegou."""
 
@@ -257,6 +276,11 @@ class Estado:
         # (`dados`), ou o status de erro (404 sem clone vivo, 409 clone sem pai, 503 serviço
         # fora); None responde 404 de rota ausente. Cada pedido fica com a consulta.
         self.mudou_ao_redor=None; self.feicoes_pedidas=[]
+        # As composições automáticas no sucesso do `atualizar` (topo de `dados`) e do
+        # `finaliza` (no topo de `dados` e em `dados.versionamento`), como o SAP 3.59.0 as
+        # manda: `compostas` [composicao_sap(...)], `compostas_truncado` e `contagens`
+        # [contagens_sap(...)]; None as tira, como o SAP anterior.
+        self.compostas=None; self.contagens=None
         # Recibo do salvamento (`GET /repos/{repo}/saves/{request_id}`, capability
         # `save_receipt_read`): `com_recibo` declara a capability; `so_recibo` faz a
         # lista de salvamentos e a leitura por identidade falharem (503): com a geração
@@ -530,6 +554,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(409,{'version':'3.32.0','success':False,'message':'A integração da atividade tem conflitos.',
                                            'dados':{'sessao_id':estado.sessao,'repo_id':estado.sessao_repo,
                                                     'conflitos':[{'dataset':i['dataset'],'id':i['feature_id']} for i in pending]}})
+                # As composições automáticas (3.59.0) como o `finaliza` do SAP as manda
+                # (distribuicao_ctrl.js e ciclo_atividade.js): no topo de `dados` e dentro de
+                # `versionamento`, a saída da integração, onde o 4.7.0 as procurava.
+                if estado.compostas is not None:
+                    colhida={'compostas':copy.deepcopy(estado.compostas),'compostas_truncado':False,
+                             'contagens':copy.deepcopy(estado.contagens)}
+                    integracao={'repositorio_id':estado.atividade,'ja_integrado':False,**copy.deepcopy(colhida)}
+                    return self._send(200,{'version':'3.59.0','success':True,'message':'Atividade finalizada com sucesso.',
+                                           'dados':{'versionamento':integracao,**colhida}})
                 return self._send(200,{'version':'3.32.0','success':True,'message':'Atividade finalizada com sucesso.'})
             if path.startswith('/api/versionamento/atividade/') and path.endswith('/atualizar') and method=='POST':
                 estado.atualizacoes.append(path)
@@ -542,8 +575,11 @@ class Handler(BaseHTTPRequestHandler):
                     for identity,feature in changes.items(): estado.features[dataset][identity]=copy.deepcopy(feature)
                 if estado.pull_mudancas: estado.generation+=1
                 estado.pull_mudancas={}; estado.sessao_guardada=None
-                return self._send(200,{'version':'3.32.0','success':True,'message':'Clone da atividade atualizado',
-                                       'dados':{'repo_id':estado.atividade,'sessao_id':estado.sessao}})
+                dados={'repo_id':estado.atividade,'sessao_id':estado.sessao}
+                if estado.compostas is not None:
+                    dados.update(compostas=copy.deepcopy(estado.compostas),compostas_truncado=False,
+                                 contagens=copy.deepcopy(estado.contagens))
+                return self._send(200,{'version':'3.32.0','success':True,'message':'Clone da atividade atualizado','dados':dados})
             if path.startswith('/api/versionamento/atividade/') and path.endswith('/sessao') and method=='GET':
                 if not estado.rota_sessao:
                     return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
