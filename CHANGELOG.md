@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 4.7.0
+
+Mudanças de comportamento:
+- A tela de conflito do versionamento vira um painel encaixado à direita do mapa principal, no lugar da janela modal (decisão do chefe da DGEO, 2026-12-11). O mapa principal mostra a moldura da UT, a "Presença no lote", os conflitos numerados como na lista e o grupo "Mudou no lote ao redor" (o que o lote mudou na UT desde o clone, com o autor; fora da lista de decisão). "Editar no mapa" edita no mapa principal sem fechar o painel.
+- O Resultado vai ao centro: a grade fica Campo, Resultado, Minha edição, Outra edição, Original; o Resultado começa pela minha edição e é editável; "Usar a minha", "Usar a outra" e "Começar da original" preenchem o campo ou todos. A justificativa vem começada pela escolha e continua obrigatória ao descartar a edição do outro.
+- Cada conflito tem um rótulo só (número e nome original da feição) na lista, no aviso, na camada de edição e no mapa; o UUID fica na dica. O botão final diz o que a sessão pede ("Finalizar" ou "Atualizar com o lote").
+- Requer o SAP 3.0 com a rota `divergencia/feicoes`; contra um SAP anterior, "Mudou no lote ao redor" mostra só o aviso e a decisão segue.
+
 ## 4.6.0
 
 Mudanças de comportamento:

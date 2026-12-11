@@ -293,7 +293,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             return (self.externalSession['servidor'], self.externalSession['token'])
         return super().getSapAuth()
 
-    def showEndActivityDialog(self):
+    def showEndActivityDialog(self, conflictsResolved=False):
+        """O Finalizar. `conflictsResolved`: chamado pelo "Finalizar" do painel de conflitos
+        numa sessão de merge reaberta (zero pendente relido), sem repetir a prévia."""
         if self.refuseReadOnly('Finalizar'):
             return
         if self.isVersionedActivity():
@@ -350,8 +352,12 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         withoutCorrection = stepTypeId == 2 and checkStep
         # Prévia de conflitos (obra F4): o ensaio do merge diz quantos conflitos a
         # integração vai trazer; o operador atualiza antes ou finaliza assim mesmo.
-        if self.isVersionedActivity() and not self.externalSession and not self.confirmConflictPreview():
+        if (self.isVersionedActivity() and not self.externalSession and not conflictsResolved
+                and not self.confirmConflictPreview()):
             return
+        # O finaliza que o painel de conflitos conclui depois (2026-12-11) limpa o projeto
+        # como o desta tela.
+        self.sap.afterEndActivity = lambda message: self.resetProject()
         result = self.sap.showEndActivityDialog(withoutCorrection, stepTypeId)
         if not result:
             return
@@ -823,9 +829,11 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             utils.iface,
             self.getVersioningServiceBase(),
             self.sapActivity.getVersioning(),
-            conflicts=(lambda: self.sap.openPendingConflicts(self.versioningPanel)) if own else None,
+            conflicts=(lambda: self.sap.openPendingConflicts(
+                self.versioningPanel, onSettled=self.settleVersioningPanel,
+                onFinish=lambda: self.showEndActivityDialog(conflictsResolved=True))) if own else None,
             somenteLeitura=self.isReadOnly(),
-            pull=(lambda: self.sap.updateVersionedActivity(self.versioningPanel)) if own else None,
+            pull=(lambda: self.sap.updateVersionedActivity(self.versioningPanel, onSettled=self.settleVersioningPanel)) if own else None,
             divergence=self.sap.getDivergence if own else None,
             presence=self.sap.getLotPresence if own else None
         )
@@ -886,16 +894,33 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         if choice == 'finish':
             return True
         if choice == 'update':
-            answer = self.sap.updateVersionedActivity(self.productionTools)
-            if answer.get('atualizado'):
-                from SAP_Operador.modules.versionamento import painel
-                painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
-            # `avisado`: o operador parou de esperar a barra, que já avisou.
-            if not answer.get('avisado'):
-                show = (self.showErrorMessageBox if answer.get('erro') else
-                        self.showWarningMessageBox if answer.get('aviso') else self.showInfoMessageBox)
-                show(self.productionTools, 'Aviso', answer.get('mensagem') or 'Atualização pedida.')
+            self.settleUpdate(self.sap.updateVersionedActivity(self.productionTools, onSettled=self.settleUpdate))
         return False
+
+    def settleUpdate(self, answer):
+        """A resposta do "Atualizar com o lote antes" da prévia (a imediata e a que o painel
+        de conflitos entrega depois): relê as camadas quando atualizou e diz o resultado."""
+        answer = answer if isinstance(answer, dict) else {}
+        if answer.get('atualizado'):
+            from SAP_Operador.modules.versionamento import painel
+            painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
+        # `avisado`: o operador parou de esperar a barra, que já avisou.
+        if not answer.get('avisado'):
+            show = (self.showErrorMessageBox if answer.get('erro') else
+                    self.showWarningMessageBox if answer.get('aviso') else self.showInfoMessageBox)
+            show(self.productionTools, 'Aviso', answer.get('mensagem') or 'Atualização pedida.')
+        return answer
+
+    def settleVersioningPanel(self, answer):
+        """A resposta que o painel de conflitos entrega depois (atualizou, ou fechou com
+        pendente) no painel do versionamento, quando ele ainda está aberto."""
+        panel = getattr(self, 'versioningPanel', None)
+        try:
+            if panel is not None:
+                return panel.settle(answer, None)
+        except RuntimeError:
+            pass
+        return answer
 
     def saveVersionedLayers(self):
         # Finalização do versionado: salva tudo antes de chamar o finaliza. As

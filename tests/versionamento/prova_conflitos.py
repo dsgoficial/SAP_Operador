@@ -18,7 +18,8 @@ from types import SimpleNamespace
 
 SCENARIOS=('arvore_e_teclado','justificativa_ao_descartar','mudar_decisao','ambas_na_inclusao','ambas_lado_renumerado','sentido_inverter',
            'editar_no_mapa','validacao_bloqueia','aplicar_filtrados','revisado_persistente','divergencia_e_previa',
-           'presenca','somente_leitura','recibo')
+           'presenca','somente_leitura','recibo','painel_encaixado','resultado_composto','mudou_ao_redor',
+           'finalizar_pelo_painel')
 
 COBTER='cobter_massa_dagua_a'
 DRENAGEM='elemnat_trecho_drenagem_l'
@@ -53,12 +54,12 @@ def estado_lago(c,fid,nome,tipo=1,geometry=None):
             'geometry':copy.deepcopy(geometry or c.servidor_falso.square(-51.0,-30.0))}
 
 
-def item_edicao(c,nome_outro='Lago do lote',nome_meu='Lago da atividade',tipo_outro=1,meta=True,status='conflict'):
+def item_edicao(c,nome_outro='Lago do lote',nome_meu='Lago da atividade',tipo_outro=1,meta=True,status='conflict',nome_base='Lago'):
     """`nome` mudado dos dois lados (conflito), `tipo_massa_dagua` mudado pelo outro quando
     `tipo_outro` != 1. Na sessão de merge (push) o outro é `ours` (o lote) e o meu `theirs`."""
     fid=novo_id()
     item={'dataset':COBTER,'feature_id':fid,'status':status,'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],
-          'base':estado_lago(c,fid,'Lago'),'ours':estado_lago(c,fid,nome_outro,tipo_outro),'theirs':estado_lago(c,fid,nome_meu),
+          'base':estado_lago(c,fid,nome_base),'ours':estado_lago(c,fid,nome_outro,tipo_outro),'theirs':estado_lago(c,fid,nome_meu),
           'result':None}
     if meta: item['ours_meta']=dict(OUTRO_META); item['theirs_meta']=dict(MEU_META)
     if status=='resolved': item['result']=copy.deepcopy(item['ours'])
@@ -106,12 +107,22 @@ def cliente(c):
     return painel.connection_for(c.ctrl.getVersioningServiceBase()).client
 
 
+def contexto(c):
+    """O contexto da atividade do pacote (id, lote e UT), como o controlador entrega ao painel."""
+    from SAP_Operador.modules.versionamento.conflitos import atividade
+    return atividade.ActivityContext.from_package(c.ctrl.sapActivity.getData())
+
+
 def abrir(c,items,sap=True,**kwargs):
-    """A tela de conflitos da sessão de merge (no lote), com as rotas do SAP da atividade."""
+    """O painel de conflitos da sessão de merge (no lote), com as rotas do SAP da atividade e o
+    contexto do pacote (a UT, o lote e o id para "Mudou no lote ao redor")."""
     from SAP_Operador.modules.versionamento import painel
     c.estado.items=items; c.estado.sessao_repo=c.estado.lote
     resolver=painel.SessionResolver(cliente(c),c.estado.lote,c.estado.sessao,c.estado.atividade,
                                     sap=c.sap.sessionRoutes() if sap else None)
+    # O contexto só para a tela que o recebe: contra o código anterior, a prova chega à verificação.
+    import inspect
+    if 'atividade' in inspect.signature(painel.ConflictDialog.__init__).parameters: kwargs.setdefault('atividade',contexto(c))
     return painel.ConflictDialog(None,resolver,iface=c.iface,**kwargs)
 
 
@@ -189,9 +200,17 @@ def arvore_e_teclado(c):
     dialog=abrir(c,[a,b,g,p,r])
     tops=[dialog.table.topLevelItem(i) for i in range(dialog.table.topLevelItemCount())]
     arvore={top.text(0):[top.child(k).text(0) for k in range(top.childCount())] for top in tops}
-    check('árvore: classe > tipo, com "pendentes de" por nó',
-          arvore=={'aux_revisao_p (1 de 1)':['Edição concorrente (1 de 1)'],
-                   COBTER+' (3 de 4)':['Geometria concorrente (1 de 1)','Edição concorrente (2 de 3)']},arvore)
+    # A classe pelo nome legível (decisão do chefe de 2026-12-11), o nome da tabela no tooltip.
+    check('árvore: classe legível > tipo, com "pendentes de" por nó',
+          arvore=={'Revisão (ponto) (1 de 1)':['Edição concorrente (1 de 1)'],
+                   "Massa d'água (área) (3 de 4)":['Geometria concorrente (1 de 1)','Edição concorrente (2 de 3)']} and
+          sorted(top.toolTip(0) for top in tops)==sorted(['aux_revisao_p',COBTER]),arvore)
+    # A feição pelo número (o mesmo da camada "Conflitos da sessão") e pelo nome ORIGINAL, o
+    # rótulo estável da rodada de ponta a ponta de 2026-12-11; sem nome, a classe legível.
+    textos={dialog.items[leaf.data(0,Qt.ItemDataRole.UserRole)]['feature_id']:(leaf.text(0),leaf.toolTip(0)) for leaf in dialog.table.leaves()}
+    check('lista: número e nome original da feição (sem nome, a classe), o identificador só no tooltip',
+          textos[a['feature_id']][0]=='1. Lago' and textos[p['feature_id']][0]=='4. Revisão (ponto)' and
+          all(fid not in texto and fid in dica for fid,(texto,dica) in textos.items()),textos)
     situacoes=sorted(leaf.text(1) for leaf in dialog.table.leaves())
     check('árvore: uma folha por feição, com a situação',situacoes==['pendente']*4+['resolvido'],situacoes)
     check('contador "4 pendentes de 5" e o repetir desligado com pendente',
@@ -201,14 +220,16 @@ def arvore_e_teclado(c):
     # Rótulos: "Minha edição", "Edição de <nome>, <dd MMM HH:mm>" (Brasília) e "Original".
     dialog.select_item(*chave_de(a))
     cabecalho=[dialog.fields.horizontalHeaderItem(k).text() for k in range(dialog.fields.columnCount())]
-    check('rótulos: "Edição de Cb Silva, 02 DEZ 14:10" (17:10 UTC em Brasília), "Minha edição" e "Original"',
-          cabecalho[1:4]==['Original','Minha edição','Edição de Cb Silva, 02 DEZ 14:10'],cabecalho)
+    # A ordem nova (2026-12-11): o Resultado logo depois do Campo; a outra edição em duas linhas.
+    check('grade: Campo, Resultado, Minha edição, "Edição de Cb Silva,\\n02 DEZ 14:10" (17:10 UTC em Brasília) e Original',
+          cabecalho==['Campo','Resultado','Minha edição','Edição de Cb Silva,\n02 DEZ 14:10','Original'] and
+          dialog.fields.horizontalHeaderItem(3).toolTip()=='Edição de Cb Silva, 02 DEZ 14:10',cabecalho)
     dialog.select_item(*chave_de(b))
     check('rótulo sem theirs_meta: "Outra edição"',dialog.fields.horizontalHeaderItem(3).text()=='Outra edição',
           dialog.fields.horizontalHeaderItem(3).text())
     servico=abrir(c,[a,b,g,p,r],sap=False); servico.select_item(*chave_de(a))
     check('rótulo pelo serviço (sem o nome do SAP): o login do ator',
-          servico.fields.horizontalHeaderItem(3).text()=='Edição de cb.silva, 02 DEZ 14:10',servico.fields.horizontalHeaderItem(3).text())
+          servico.fields.horizontalHeaderItem(3).text()=='Edição de cb.silva,\n02 DEZ 14:10',servico.fields.horizontalHeaderItem(3).text())
     servico.done(0)
 
     # Filtros por classe, tipo e campo.
@@ -239,9 +260,9 @@ def arvore_e_teclado(c):
     dialog.select_item(*chave_de(a))
     escolhas=[]
     for tecla in ('2','3','1','3'):
-        dialog.fields.setCurrentCell(linha(dialog,'nome'),4)
-        dialog.shortcuts[tecla].activated.emit(); escolhas.append(dialog.combos['nome'].currentData())
-    check('1, 2 e 3: Minha, Outra e Original no campo em foco',escolhas==['theirs','base','mine','base'],escolhas)
+        dialog.fields.setCurrentCell(linha(dialog,'nome'),1)
+        dialog.shortcuts[tecla].activated.emit(); escolhas.append(dialog.sources['nome'])
+    check('1, 2 e 3: a minha, a outra e a original no Resultado do campo em foco',escolhas==['theirs','base','mine','base'],escolhas)
     dialog.autoAdvance.setChecked(True)
     guardado=QgsSettings().value(dialogo.AUTO_ADVANCE_KEY,False,type=bool)
     dialog.reason.setText('nome do original confirmado na carta')
@@ -294,11 +315,16 @@ def justificativa_ao_descartar(c):
     a['theirs']['geometry']=c.servidor_falso.square(-51.0,-30.0,0.02)
     dialog=abrir(c,[a,x,y])
     dialog.select_item(*chave_de(a)); sent=len(resolves(c))
-    dialog.reason.setText(''); dialog.mine.click()
+    # "Usar a minha" em todos os campos só preenche o Resultado (decisão de 2026-12-11), e a
+    # justificativa vem com o começo "Mantive a minha edição.": sem complemento, conta como em branco.
+    dialog.allMine.click(); sugerida=dialog.reason.text(); dialog.edit.click()
+    so_comeco=dialog.notice.text()
+    dialog.reason.setText(''); dialog.edit.click()
     aviso=dialog.notice.text()
-    check('"Manter a minha" em branco descartando a edição do outro: recusado na tela, com o nome do outro e os campos',
-          len(resolves(c))==sent and aviso.startswith(nucleo.DISCARD_REASON_REQUIRED) and 'Edição de Cb Silva' in aviso and
-          'nome' in aviso and 'tipo_massa_dagua' in aviso,(len(resolves(c))-sent,aviso))
+    check('"Usar a minha" em todos e gravar sem completar a justificativa (ou em branco): recusado, com o nome do outro e os campos',
+          len(resolves(c))==sent and sugerida=='Mantive a minha edição. ' and so_comeco==aviso and
+          aviso.startswith(nucleo.DISCARD_REASON_REQUIRED) and 'Edição de Cb Silva' in aviso and
+          'nome' in aviso and 'tipo_massa_dagua' in aviso,(len(resolves(c))-sent,sugerida,so_comeco,aviso))
     dialog.set_choice('nome','theirs'); dialog.set_choice('tipo_massa_dagua','mine'); dialog.edit.click()
     check('composição que descarta um campo do outro (tipo): recusada sem justificativa',
           len(resolves(c))==sent and 'tipo_massa_dagua' in dialog.notice.text() and 'nome' not in dialog.notice.text().split(' em ')[-1],
@@ -306,14 +332,16 @@ def justificativa_ao_descartar(c):
     dialog.set_choice('tipo_massa_dagua','theirs'); dialog.edit.click()
     decision=c.estado.decisoes[-1] if len(resolves(c))>sent else {}
     resultado=decision.get('result') or {}
-    check('composição que guarda tudo o que o outro mudou: grava sem justificativa, com o resumo',
-          decision.get('id')==a['feature_id'] and str(decision.get('reason','')).startswith(painel.COMPOSED_UNJUSTIFIED+': ') and
+    # Sem descartar nada, a justificativa sugerida pela escolha vai como está (2026-12-11).
+    check('composição que guarda tudo o que o outro mudou: grava com a justificativa sugerida "Valor composto: ..."',
+          decision.get('id')==a['feature_id'] and
+          decision.get('reason')=='Valor composto: nome da outra; tipo_massa_dagua da outra; geometria da minha.' and
           resultado.get('properties',{}).get('nome')=='Lago do lote' and resultado.get('properties',{}).get('tipo_massa_dagua')==2 and
           resultado.get('geometry')==a['theirs']['geometry'],decision)
 
     # Exclusão contra edição: painel próprio.
     dialog.select_item(*chave_de(x)); sent=len(resolves(c))
-    painel_visivel=dialog.special.isVisibleTo(dialog) and dialog.mine.isHidden() and dialog.fields.isHidden() and \
+    painel_visivel=dialog.special.isVisibleTo(dialog) and dialog.allMine.isHidden() and dialog.fields.isHidden() and \
         sorted(dialog.special_buttons)==['delete','keep','original']
     dialog.special_buttons['delete'].click()
     recusa=dialog.notice.text()
@@ -343,8 +371,8 @@ def mudar_decisao(c):
     check=c.check
     a=item_edicao(c)
     dialog=abrir(c,[a])
-    dialog.reason.setText('nome da atividade confere com a carta'); dialog.mine.click()
-    travado=(not dialog.mine.isEnabled() and not dialog.combos['nome'].isEnabled() and dialog.change.isVisibleTo(dialog)
+    dialog.allMine.click(); dialog.reason.setText('nome da atividade confere com a carta'); dialog.edit.click()
+    travado=(not dialog.allMine.isEnabled() and not dialog.result_editable('nome') and dialog.change.isVisibleTo(dialog)
              and dialog.change.isEnabled())
     sent=len(resolves(c)); dialog.guard(dialog.record)
     check('item decidido: travado, sem regravar por Enter, com "Mudar decisão" à mostra',
@@ -373,7 +401,7 @@ def ambas_na_inclusao(c):
     check=c.check
     i=item_inclusao(c)
     dialog=abrir(c,[i])
-    painel_ok=(dialog.special.isVisibleTo(dialog) and dialog.mine.isHidden() and dialog.theirs.isHidden() and dialog.edit.isHidden()
+    painel_ok=(dialog.special.isVisibleTo(dialog) and dialog.allMine.isHidden() and dialog.useTheirs.isHidden() and dialog.edit.isHidden()
                and dialog.fields.isHidden() and sorted(dialog.special_buttons)==['both','mine','theirs'] and
                dialog.special_buttons['both'].isEnabled())
     sent=len(resolves(c))
@@ -408,7 +436,9 @@ def abrir_no_modo(c,items,modo):
     if modo=='merge': return abrir(c,items)
     c.estado.items=items; c.estado.sessao_repo=c.estado.atividade
     resolver=painel.SessionResolver(cliente(c),c.estado.atividade,c.estado.sessao,c.estado.atividade,sap=c.sap.sessionRoutes())
-    return painel.ConflictDialog(None,resolver,iface=c.iface)
+    import inspect
+    extra={'atividade':contexto(c)} if 'atividade' in inspect.signature(painel.ConflictDialog.__init__).parameters else {}
+    return painel.ConflictDialog(None,resolver,iface=c.iface,**extra)
 
 
 def texto_especial(dialog):
@@ -506,7 +536,7 @@ def sentido_inverter(c):
           len(resolves(c))==sent and nucleo.DIRECTION_PROBLEM in dialog.problems.text() and not dialog.problems.isHidden(),
           (dialog.problems.text(),dialog.notice.text()))
     dialog.special_buttons['invert'].click()
-    corrigido=dialog.combos['$geometry'].currentData()=='edit' and dialog.problems.isHidden()
+    corrigido=dialog.sources['$geometry']=='edit' and dialog.problems.isHidden()
     dialog.reason.setText('traçado conferido, sentido do original'); dialog.guard(dialog.record)
     decision=estado.decisoes[-1] if len(resolves(c))>sent else {}
     check('"Inverter o resultado": a geometria editada no sentido do original grava',
@@ -518,29 +548,40 @@ def sentido_inverter(c):
 # F2 -------------------------------------------------------------------------------
 
 def editar_no_mapa(c):
-    """"Editar no mapa": a tela modal sai do caminho, a camada temporária fica em edição com
-    snapping nas camadas da atividade, "Usar esta geometria" traz o resultado e a tela volta.
+    """"Editar no mapa" com o painel encaixado (2026-12-11): o painel FICA aberto, à direita do
+    mapa principal, a camada temporária fica em edição com snapping nas camadas da atividade,
+    "Usar esta geometria" traz o resultado, e a camada e o snapping saem.
 
-    Como reprova o código anterior: sem `editMap` nem `map_edit` (AttributeError), e a
-    tela antiga, modal, não deixava mexer no mapa principal."""
-    from qgis.PyQt.QtCore import QTimer
+    Como reprova o código anterior: a tela modal fechava (`done(7)`) para o mapa principal
+    receber o mouse e só voltava depois de "Usar esta geometria" (`tela_aberta` falso), não era
+    um `QgsDockWidget` encaixado, e não tinha o botão `mapUse` no próprio painel. E, depois de
+    gravar (e ao reabrir), a prévia do Resultado voltava à geometria da minha edição, porque
+    a origem do campo igual dos dois lados vencia o resultado gravado; a camada de edição
+    levava o nome de um lado e o aviso o do outro (rodada de ponta a ponta de 2026-12-11)."""
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtWidgets import QApplication
     from qgis.core import Qgis,QgsGeometry,QgsProject
+    from qgis.gui import QgsDockWidget
     from SAP_Operador.modules.versionamento.conflitos import mapa
     check=c.check; project=QgsProject.instance(); estado=c.estado
+    window=c.iface.mainWindow(); window.show()
     g=item_geometria(c)
+    dialog=abrir(c,[g]); dialog.open(); esperar(100)
+    # O snapping de antes da edição, lido com o painel já aberto: as camadas do próprio painel
+    # ("Conflitos da sessão", "Presença no lote") entram na configuração ao serem adicionadas.
     antes=project.snappingConfig()
-    dialog=abrir(c,[g])
-    visto={}
+    visto={'encaixado':isinstance(dialog,QgsDockWidget) and window.dockWidgetArea(dialog)==Qt.DockWidgetArea.RightDockWidgetArea and
+           not dialog.isFloating() and dialog.isVisible()}
     nova=QgsGeometry.fromWkt('POLYGON((-51.0 -30.0,-50.98 -30.0,-50.98 -29.98,-51.0 -29.98,-51.0 -30.0))')
-    def clicar_editar():
-        dialog.editMap.click()
-    def no_mapa():
-        edit=dialog.map_edit
-        visto['edit']=edit is not None
-        if edit is None: return
+    dialog.editMap.click()
+    edit=dialog.map_edit
+    visto['edit']=edit is not None
+    if edit is not None:
         layer=edit.layer
-        visto['tela_fechada']=not dialog.isVisible()
+        visto['tela_aberta']=dialog.isVisible() and dialog.is_open() and QApplication.activeModalWidget() is None
+        visto['botoes_no_painel']=dialog.mapUse.isVisibleTo(dialog) and not dialog.editMap.isEnabled()
         visto['camada']=project.mapLayer(layer.id()) is not None and bool(layer.customProperty(mapa.EDIT_LAYER_PROPERTY)) and layer.isEditable()
+        visto['camada_nome']=layer.name()
         config=project.snappingConfig(); cobter=c.layers.get(COBTER)
         visto['snapping']=(config.enabled() and config.mode()==Qgis.SnappingMode.AdvancedConfiguration and cobter is not None and
                            config.individualLayerSettings(cobter).enabled() and config.individualLayerSettings(layer).enabled())
@@ -553,27 +594,48 @@ def editar_no_mapa(c):
         visto['botao']=usar is not None
         if usar is not None: usar.click()
         else: edit.finish(True)
-    def de_volta():
-        visto['tela_de_volta']=dialog.isVisible()
-        visto['escolha']=dialog.combos['$geometry'].currentData()
-        visto['camada_removida']=project.mapLayer(visto.get('camada_id','')) is None
-        visto['snapping_de_volta']=project.snappingConfig()==antes
-        dialog.reason.setText('contorno conferido na imagem'); visto['enviados']=len(resolves(c)); dialog.guard(dialog.record)
-        QTimer.singleShot(50,dialog.reject)
-    def socorro():
-        if dialog.map_edit is not None: dialog.map_edit.finish(False)
-        if dialog.isVisible(): dialog.reject()
-    QTimer.singleShot(100,clicar_editar); QTimer.singleShot(400,no_mapa); QTimer.singleShot(900,de_volta); QTimer.singleShot(15000,socorro)
-    dialog.exec()
-    decision=estado.decisoes[-1] if len(resolves(c))>visto.get('enviados',10**6) else {}
-    check('"Editar no mapa": a tela sai, a camada temporária fica em edição com snapping na camada da atividade',
-          visto.get('edit') and visto.get('tela_fechada') and visto.get('camada') and visto.get('snapping'),visto)
-    check('"Usar esta geometria" (botão da barra): a tela volta com a geometria editada, sem a camada temporária e com o snapping de antes',
-          visto.get('botao') and visto.get('tela_de_volta') and visto.get('escolha')=='edit' and visto.get('camada_removida') and
-          visto.get('snapping_de_volta'),visto)
+    visto['escolha']=dialog.sources.get('$geometry')
+    visto['camada_removida']=project.mapLayer(visto.get('camada_id','')) is None
+    visto['snapping_de_volta']=project.snappingConfig()==antes
+    visto['botoes_saem']=not dialog.mapUse.isVisibleTo(dialog) and dialog.editMap.isEnabled()
+    dialog.reason.setText(dialog.reason.text()+'contorno conferido na imagem'); enviados=len(resolves(c)); dialog.guard(dialog.record)
+    decision=estado.decisoes[-1] if len(resolves(c))>enviados else {}
+    check('painel encaixado à direita do mapa principal',visto['encaixado'],visto)
+    check('"Editar no mapa": o painel fica aberto, sem modal, e a camada temporária fica em edição com snapping na camada da atividade',
+          visto.get('edit') and visto.get('tela_aberta') and visto.get('botoes_no_painel') and visto.get('camada') and visto.get('snapping'),visto)
+    check('"Usar esta geometria" (botão da barra): a geometria redesenhada no resultado, sem a camada temporária e com o snapping de antes',
+          visto.get('botao') and visto.get('escolha')=='edit' and visto.get('camada_removida') and visto.get('snapping_de_volta') and
+          visto.get('botoes_saem'),visto)
     check('o resultado gravado é a geometria desenhada no mapa',
           coords((decision.get('result') or {}).get('geometry'),6)==coords(json.loads(nova.asJson()),6),
           ((decision.get('result') or {}).get('geometry'),dialog.notice.text()))
+    # Rodada de ponta a ponta de 2026-12-11: depois de gravar, a linha verde do Resultado no
+    # mapa principal tinha voltado à geometria da minha edição; o rótulo da camada de edição
+    # era o de um lado, e o aviso, o do outro.
+    def previa_segue(painel):
+        esperado=painel.preview._transformed(json.loads(nova.asJson()),4674,False)
+        vistas={}
+        for nome,view in (('lupa',painel.preview.view),('mapa principal',painel.preview.mirror)):
+            banda=view.bands.get('result') if view is not None else None
+            desenhada=banda.asGeometry() if banda is not None else None
+            vistas[nome]=None if desenhada is None or desenhada.isEmpty() else round(desenhada.hausdorffDistance(esperado),9)
+        linha=painel.rows.index('$geometry')
+        return vistas,painel.sources.get('$geometry'),painel.fields.item(linha,1).text()
+    depois=previa_segue(dialog)
+    check('item decidido: a prévia do Resultado (lupa e mapa principal) é a geometria redesenhada, e a grade diz "(redesenhada)"',
+          all(d is not None and d<1e-7 for d in depois[0].values()) and depois[1]=='edit' and depois[2].endswith('(redesenhada)'),depois)
+    check('o mesmo rótulo na camada de edição e no aviso: o número e o nome original',
+          visto.get('camada_nome')=='Resultado do conflito · 1. Lago G' and dialog.notice.text().startswith('Decisão gravada para 1. Lago G.'),
+          (visto.get('camada_nome'),dialog.notice.text()))
+    dialog.reject()
+    reaberto=abrir(c,[g]); reaberto.open(); esperar(100)
+    de_novo=previa_segue(reaberto)
+    check('reaberto, o item decidido mostra a geometria gravada (a redesenhada) no Resultado e no mapa',
+          all(d is not None and d<1e-7 for d in de_novo[0].values()) and de_novo[1]=='edit',de_novo)
+    reaberto.reject()
+    dialog=reaberto
+    check('Fechar tira o painel do mapa principal',not dialog.isVisible() and window.dockWidgetArea(dialog)==Qt.DockWidgetArea.NoDockWidgetArea and
+          dialog.result()==0,(dialog.isVisible(),window.dockWidgetArea(dialog)))
 
 
 def validacao_bloqueia(c):
@@ -837,12 +899,12 @@ def somente_leitura(c):
     a=item_edicao(c); g=item_geometria(c); x=item_exclusao(c,'eu'); i=item_inclusao(c); r=item_edicao(c,status='resolved')
     antes=len(c.estado.pedidos)
     dialog=abrir(c,[a,g,x,i,r],somenteLeitura=True)
-    escondidos=all(w.isHidden() for w in (dialog.mine,dialog.theirs,dialog.edit,dialog.change,dialog.retry,dialog.applyMine,dialog.applyTheirs))
+    escondidos=all(w.isHidden() for w in (dialog.edit,dialog.change,dialog.retry,dialog.applyMine,dialog.applyTheirs)+dialog.use_buttons())
     desligados=not any(w.isEnabled() for w in (dialog.reason,dialog.reviewed,dialog.reviewNote,dialog.editMap,dialog.delete))
     visitados=[]
     for k in folhas(dialog):
         dialog.select_item(*k); visitados.append(chave(dialog))
-        combos=[w.isEnabled() for w in dialog.combos.values()]
+        combos=[dialog.result_editable(n) for n in dialog.rows]
         especiais=[not b.isHidden() and b.isEnabled() for key,b in dialog.special_buttons.items() if key!='successor']
         if any(combos) or any(especiais): visitados.append(('ligado',k))
     dialog.filterKind.setCurrentIndex(dialog.filterKind.findData('geometria'))
@@ -856,12 +918,14 @@ def somente_leitura(c):
                  lambda:dialog.apply_filtered('mine',ask=False,reason='x'),dialog.change_decision):
         dialog.guard(acao)
     dialog.reviewed.setChecked(True)
-    for botao in (dialog.mine,dialog.theirs,dialog.edit): botao.click()
+    for botao in (dialog.allMine,dialog.allTheirs,dialog.edit): botao.click()
+    aceito=dialog.accept()
     check('só para ver: decisões, justificativa, editar no mapa, aplicar aos filtrados e revisado desligados ou ocultos',
           escondidos and desligados,(escondidos,desligados))
     check('só para ver: navega por todas as feições, filtra e troca o modo do mapa',
           len([v for v in visitados if v and v[0]!='ligado'])==5 and not [v for v in visitados if v[0]=='ligado'] and
           filtrado==[chave_de(g)] and dialog.mode.isEnabled(),(visitados,filtrado))
+    check('só para ver: o painel não aceita (sem botão final) e segue aberto',aceito is False and dialog.is_open())
     check('só para ver: nenhum POST/PUT saiu (nem a posição na fila)',not escritas(c,antes),
           [(p['method'],p['path']) for p in escritas(c,antes)])
     dialog.done(0)
@@ -938,3 +1002,280 @@ def recibo(c):
               not saved and record.get('inserts')==[identity] and len(recibos)==1 and recibos[0].endswith('/saves/'+record.get('request_id','?'))
               and trecho in texto and hora and not sorted(pasta.glob('*.json')),(saved,recibos,avisos))
     versioning.PENDING_DIRECTORY=None
+
+
+# Painel encaixado e resultado composto (decisões do chefe de 2026-12-11) ----------------
+
+def painel_encaixado(c):
+    """O painel encaixado à direita do mapa principal: sem modal, o fim por sinal, o botão
+    final com o nome do que a sessão pede e o mesmo nome no aviso, "Finalizar" que não passa
+    com pendente (nem chamado direto), o `exec()` de quem ainda espera a resposta, um painel
+    por vez, e o mapa principal com a moldura da UT e os conflitos numerados.
+
+    Como reprova o código anterior: a tela era um QDialog modal (não é QgsDockWidget, sem
+    `open`, `finished(int)` sem `accepted` do botão com zero pendente relido), o botão dizia
+    "Finalizar de novo" e o aviso mandava "repita a finalização (ou a atualização)"; o
+    `accept()` direto fechava aceito com pendente; não havia moldura nem "Conflitos da
+    sessão" (`main_context`): AttributeError na primeira verificação."""
+    from qgis.PyQt.QtCore import Qt,QTimer
+    from qgis.PyQt.QtWidgets import QApplication,QDialog
+    from qgis.core import QgsProject
+    from qgis.gui import QgsDockWidget
+    check=c.check; project=QgsProject.instance()
+    window=c.iface.mainWindow(); window.show()
+    a=item_edicao(c); b=item_edicao(c,nome_outro='Lago B do lote',nome_meu='Lago B da atividade',nome_base='Lago B')
+    dialog=abrir(c,[a,b])
+    sinais=[]
+    dialog.finished.connect(lambda code:sinais.append(('finished',code)))
+    dialog.accepted.connect(lambda:sinais.append('accepted')); dialog.rejected.connect(lambda:sinais.append('rejected'))
+    dialog.open(); esperar(100)
+    check('painel: QgsDockWidget à direita do mapa principal, sem janela modal, botão "Finalizar" desligado com pendente',
+          isinstance(dialog,QgsDockWidget) and window.dockWidgetArea(dialog)==Qt.DockWidgetArea.RightDockWidgetArea and
+          QApplication.activeModalWidget() is None and dialog.retry.text()=='Finalizar' and not dialog.retry.isEnabled(),
+          (window.dockWidgetArea(dialog),dialog.retry.text(),dialog.retry.isEnabled()))
+    aceito=dialog.accept()
+    check('"Finalizar" com pendente (chamado direto): não fecha, nenhum sinal, e o aviso diz quantos com o mesmo nome',
+          aceito is False and dialog.is_open() and dialog.isVisible() and not sinais and
+          dialog.notice.text()=='Ainda há 2 conflitos pendentes: "Finalizar" só segue com zero pendente.',(aceito,sinais,dialog.notice.text()))
+    camada=dialog.main_context.conflicts
+    numeros=sorted((f['numero'],f['feicao'],f['situacao']) for f in camada.getFeatures()) if camada is not None else []
+    moldura=dialog.main_context.frame_extent()
+    check('mapa principal: a moldura da UT do pacote e "Conflitos da sessão" com os números da lista',
+          numeros==[(1,'Lago','pendente'),(2,'Lago B','pendente')] and camada.labelsEnabled() and
+          project.mapLayer(camada.id()) is not None and moldura is not None and moldura.width()>0,(numeros,moldura))
+    for item in (a,b):
+        dialog.select_item(*chave_de(item)); dialog.guard(lambda:dialog.decide('theirs'))
+    # Rodada de ponta a ponta de 2026-12-11: com o item decidido (o texto de "Decidido" a mais)
+    # numa janela baixa, a grade encolhia por cima de "Neste campo:" e a rolagem dela cobria os
+    # botões. A grade termina acima da linha dos botões, e a dos botões acima da seguinte.
+    # Nas duas alturas (a da captura de ponta a ponta e uma baixa): o motivo, "Só o que
+    # conflita", a grade e as duas linhas de botões empilhados, cada um abaixo do anterior.
+    # Como no QGIS: o mapa no centro e o painel na largura dele (660 px), onde o texto quebra.
+    canvas=c.iface.mapCanvas()
+    if window.centralWidget() is not canvas: window.setCentralWidget(canvas)
+    pilhas={}
+    for largura,altura in ((1600,940),(1366,640)):
+        window.resize(largura,altura); esperar(100)
+        window.resizeDocks([dialog],[660],Qt.Orientation.Horizontal); esperar(200)
+        pilha=[w.geometry() for w in (dialog.reasons,dialog.onlyConflicting,dialog.fields,dialog.useMine,dialog.allMine)]
+        pilhas[altura]=([g.getRect() for g in pilha],
+                        all(a.bottom()<b.top() for a,b in zip(pilha,pilha[1:])) and pilha[2].height()>=150)
+    check('item decidido (o texto de "Decidido" a mais): a grade e a rolagem dela nunca sobre "Neste campo:", em 940 e em 640 px',
+          dialog.fields.parentWidget() is dialog.useMine.parentWidget() and all(ok for _,ok in pilhas.values()),pilhas)
+    window.resize(1600,940); esperar(100)
+    numeros=sorted((f['numero'],f['situacao']) for f in camada.getFeatures())
+    check('zero pendente: o aviso manda clicar em "Finalizar", o botão liga e os números ficam verdes (resolvidos)',
+          dialog.retry.isEnabled() and dialog.notice.text().endswith('Nenhum conflito pendente: clique em "Finalizar" para finalizar a '
+                                                                    'atividade com as decisões.') and
+          numeros==[(1,'resolvido'),(2,'resolvido')],(dialog.notice.text(),numeros))
+    camada_id=camada.id()
+    dialog.retry.click()
+    check('"Finalizar" com zero pendente: finished(1) e accepted, o painel sai do mapa e leva a moldura e os números',
+          sinais==[('finished',1),'accepted'] and not dialog.isVisible() and window.dockWidgetArea(dialog)==Qt.DockWidgetArea.NoDockWidgetArea
+          and project.mapLayer(camada_id) is None and dialog.main_context.frame is None,(sinais,dialog.isVisible()))
+
+    # Veio da atualização: o botão e o aviso dizem "Atualizar com o lote"; `exec()` espera sem modal.
+    d=item_edicao(c)
+    painel=abrir(c,[d],retryLabel='Atualizar de novo')
+    dentro={}
+    def no_laco():
+        dentro['modal']=QApplication.activeModalWidget(); dentro['visivel']=painel.isVisible()
+        painel.guard(lambda:painel.decide('theirs')); dentro['aviso']=painel.notice.text(); painel.retry.click()
+    QTimer.singleShot(200,no_laco); QTimer.singleShot(15000,lambda:painel.reject())
+    codigo=painel.exec()
+    check('da atualização: "Atualizar com o lote" no botão e no aviso; exec() espera o sinal com o QGIS usável e devolve Accepted',
+          codigo==QDialog.DialogCode.Accepted and painel.retry.text()=='Atualizar com o lote' and dentro.get('modal') is None and
+          dentro.get('visivel') and dentro.get('aviso','').endswith('Nenhum conflito pendente: clique em "Atualizar com o lote" para '
+                                                                    'aplicar as decisões.'),(codigo,dentro))
+
+    # Um painel por vez: abrir outro fecha o anterior sem aceitar.
+    x=abrir(c,[item_edicao(c)]); x.open(); y=abrir(c,c.estado.items); y.open()
+    check('um painel por vez: o anterior fecha sem aceitar',not x.is_open() and x.result()==0 and y.is_open() and y.isVisible(),
+          (x.is_open(),y.is_open()))
+    y.reject()
+
+
+def item_divisa(c):
+    """A L2 da rodada de ponta a ponta de 2026-12-11: o nome original "Rio Divisa", "Rio Divisa A"
+    no lote (o outro) e "Rio Divisa B" na atividade (a minha). No merge, a minha é `theirs`."""
+    estado=c.estado
+    estado.specs[DRENAGEM]={'name':DRENAGEM,'geometry_type':'LineString','srid':4674,'z':False,
+                            'fields':[{'name':'nome','kind':'text','nullable':True},{'name':'regime','kind':'integer','nullable':True}]}
+    estado.features.setdefault(DRENAGEM,{})
+    fid=novo_id()
+    def lado(nome):
+        return {'id':fid,'properties':{'nome':nome,'regime':1},
+                'geometry':{'type':'LineString','coordinates':[[-51.0,-30.0],[-50.995,-30.001],[-50.99,-30.0]]}}
+    return {'dataset':DRENAGEM,'feature_id':fid,'status':'conflict',
+            'conflicts':[{'field':'nome','reason':'concurrent_update:nome','kind':'concurrent_update'}],
+            'base':lado('Rio Divisa'),'ours':lado('Rio Divisa A'),'theirs':lado('Rio Divisa B'),'result':None,
+            'ours_meta':dict(OUTRO_META),'theirs_meta':dict(MEU_META)}
+
+
+def resultado_composto(c):
+    """O resultado composto ao centro: o Resultado começa pela minha edição e é editável;
+    "Usar a outra", dois cliques no original e digitar o valor de um lado só preenchem; um
+    terceiro valor ("Arroio Divisa") vira valor digitado, a justificativa vem como "Valor
+    composto: nome = Arroio Divisa." e só grava completada; o que o servidor guarda é o
+    composto, nunca um lado inteiro.
+
+    Como reprova o código anterior: a coluna Resultado era a última, com a escolha "Minha"
+    num combo e a célula travada fora de "Editar" (`sources`, `result_editable`, `useTheirs`
+    não existem: AttributeError), e a justificativa vinha vazia. Com a composição degradada
+    para gravar o lado inteiro (a minha), o nome guardado sai "Rio Divisa B" e a última
+    verificação reprova."""
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtTest import QTest
+    from SAP_Operador.modules.versionamento import painel
+    check=c.check; estado=c.estado
+    item=item_divisa(c)
+    dialog=abrir(c,[item]); r=linha(dialog,'nome')
+    def estado_nome(): return (dialog.fields.item(r,1).text(),dialog.sources['nome'],dialog.reason.text())
+    inicio=estado_nome()+(dialog.result_editable('nome'),)
+    check('o Resultado começa pela minha edição, editável, e a justificativa por "Mantive a minha edição."',
+          inicio==('Rio Divisa B','mine','Mantive a minha edição. ',True),inicio)
+    dialog.fields.setCurrentCell(r,1); dialog.useTheirs.click(); outra=estado_nome()
+    dialog.fields.cellDoubleClicked.emit(r,4); original=estado_nome()
+    dialog.set_typed('nome','Rio Divisa B'); digitada_minha=estado_nome()
+    check('"Usar a outra", dois cliques no original e digitar o valor da minha: o Resultado e a justificativa acompanham',
+          outra==('Rio Divisa A','theirs','Usei a do lote. ') and original[:2]==('Rio Divisa','base') and
+          digitada_minha==('Rio Divisa B','mine','Mantive a minha edição. '),(outra,original,digitada_minha))
+    dialog.set_typed('nome','Arroio Divisa'); composto=estado_nome()
+    sent=len(resolves(c)); dialog.guard(dialog.record)
+    check('terceiro valor: "Valor composto: nome = Arroio Divisa." e, sem completar, nada grava',
+          composto==('Arroio Divisa','edit','Valor composto: nome = Arroio Divisa. ') and len(resolves(c))==sent and
+          dialog.notice.text()==painel.EDIT_REASON_REQUIRED,(composto,dialog.notice.text()))
+    dialog.reason.setText(dialog.reason.text()+'nome da carta de 1975, conferido em campo')
+    QTest.keyClick(dialog,Qt.Key.Key_Return)
+    guardada=estado.decisoes[-1] if len(resolves(c))>sent else {}
+    resultado=guardada.get('result') or {}
+    folha=next(iter(dialog.table.leaves()),None)
+    rotulos=(folha.text(0) if folha is not None else None,dialog.notice.text().split(' Nenhum')[0],dialog.fields.item(r,1).text())
+    check('um rótulo estável: a lista e o aviso dizem "1. Rio Divisa" (o original), e "Arroio Divisa" só no Resultado',
+          rotulos==('1. Rio Divisa','Decisão gravada para 1. Rio Divisa.','Arroio Divisa'),rotulos)
+    check('gravado no servidor: o composto (nome "Arroio Divisa", o resto da minha), com a justificativa completada',
+          guardada.get('id')==item['feature_id'] and resultado.get('properties')=={'nome':'Arroio Divisa','regime':1} and
+          coords(resultado.get('geometry'))==coords(item['theirs']['geometry']) and guardada.get('delete') is False and
+          guardada.get('reason')=='Valor composto: nome = Arroio Divisa. nome da carta de 1975, conferido em campo' and
+          item['status']=='resolved',(guardada,dialog.notice.text()))
+    dialog.done(0)
+
+
+def mudou_ao_redor(c):
+    """"Mudou no lote ao redor" (fase 2): ao abrir, um pedido à rota do SAP
+    `atividade/:id/divergencia/feicoes` com a caixa da UT em 4326; o antes e o depois de cada
+    mudança em camadas do mapa principal (o autor no rótulo do depois, a operação traduzida),
+    nunca na lista de decisão, e o item da própria sessão fora; 404, 409 e 503 viram a linha
+    discreta, e a decisão segue.
+
+    Como reprova o código anterior: nenhum pedido à rota (o cliente não tinha
+    `divergence_features`) e nenhuma camada: a primeira verificação acha zero pedidos."""
+    from qgis.core import QgsProject
+    from SAP_Operador.modules.versionamento.conflitos import atividade,mapa
+    check=c.check; estado=c.estado; sf=c.servidor_falso; project=QgsProject.instance()
+    a=item_edicao(c)
+    vizinho=novo_id(); ponto=novo_id()
+    estado.mudou_ao_redor={'since_seq':40,'parent_seq':47,'truncado':False,'mudancas':[
+        {'dataset':COBTER,'feature_id':vizinho,'operacao':'update','autor':'Cb Silva','quando':'2026-12-02T17:10:00Z',
+         'antes':{'properties':{'nome':'Lago vizinho'},'geometry':sf.square(-50.97,-29.99)},
+         'depois':{'properties':{'nome':'Lago vizinho'},'geometry':sf.square(-50.968,-29.99)}},
+        {'dataset':'aux_revisao_p','feature_id':ponto,'operacao':'insert','autor':'Sd Souza','quando':'2026-12-02T18:00:00Z',
+         'antes':None,'depois':{'properties':{'descricao':'novo'},'geometry':{'type':'Point','coordinates':[-50.95,-29.98]}}},
+        {'dataset':'edgv.'+COBTER,'feature_id':a['feature_id'],'operacao':'update','autor':'Cb Silva','quando':'2026-12-02T17:10:00Z',
+         'antes':copy.deepcopy(a['base']),'depois':copy.deepcopy(a['ours'])}]}
+    pedidos=len(estado.feicoes_pedidas)
+    dialog=abrir(c,[a])
+    consulta=estado.feicoes_pedidas[pedidos:]
+    caixa=[float(v) for v in consulta[0].get('bbox','').split(',')] if consulta and consulta[0].get('bbox') else []
+    check('um pedido à rota, com a caixa da UT do pacote em EPSG:4326',
+          len(consulta)==1 and len(caixa)==4 and all(abs(x-y)<1e-4 for x,y in zip(caixa,[-51.02,-30.02,-50.9,-29.95])) and
+          consulta[0].get('srid')=='4326',consulta)
+    camadas={layer.name():layer for layer in dialog.main_context.changed}
+    areas=camadas.get(mapa.CHANGED_NAME+' (áreas)'); pontos=camadas.get(mapa.CHANGED_NAME+' (pontos)')
+    linhas_area=sorted((f['estado'],f['feicao'],f['operacao'],f['rotulo']) for f in areas.getFeatures()) if areas else []
+    linhas_ponto=[(f['estado'],f['autor'],f['operacao']) for f in pontos.getFeatures()] if pontos else []
+    check('camadas "Mudou no lote ao redor": antes e depois do vizinho com o autor no depois, a inclusão nos pontos, o item da sessão fora',
+          linhas_area==[('antes','Lago vizinho','alterada',''),('depois','Lago vizinho','alterada','Cb Silva, 02 DEZ 14:10 (alterada)')] and
+          linhas_ponto==[('depois','Sd Souza','inserida')] and len(camadas)==2 and
+          all(project.mapLayer(layer.id()) is not None and layer.readOnly() for layer in camadas.values()) and
+          project.layerTreeRoot().findGroup(mapa.CHANGED_NAME) is not None,(sorted(camadas),linhas_area,linhas_ponto))
+    check('fora da lista de decisão: a lista e o contador só com o item da sessão',
+          len(dialog.items)==1 and folhas(dialog)==[chave_de(a)] and dialog.counter.text()=='1 pendente de 1',
+          (folhas(dialog),dialog.counter.text()))
+    check('a linha discreta resume o que mudou e quem mudou',
+          dialog.contextNotice.text().startswith('Mudou no lote ao redor: 2 feições, de Cb Silva, Sd Souza'),dialog.contextNotice.text())
+    ids=[layer.id() for layer in camadas.values()]
+    dialog.reject()
+    check('fechar o painel tira as camadas e o grupo',
+          all(project.mapLayer(i) is None for i in ids) and project.layerTreeRoot().findGroup(mapa.CHANGED_NAME) is None)
+    for status in (404,409,503):
+        estado.mudou_ao_redor=status
+        b=item_edicao(c); painel=abrir(c,[b])
+        texto=painel.contextNotice.text(); vermelho='#a23434' in painel.notice.styleSheet()
+        painel.allTheirs.click(); sent=len(resolves(c)); painel.edit.click()
+        check('rota com '+str(status)+': aviso discreto, nenhuma camada, nada em vermelho, e a decisão grava',
+              texto==atividade.CHANGED_UNAVAILABLE[status] and not painel.main_context.changed and not vermelho and
+              len(resolves(c))==sent+1 and b['status']=='resolved',(texto,painel.notice.text()))
+        painel.reject()
+    estado.mudou_ao_redor=None
+
+
+def finalizar_pelo_painel(c):
+    """O controlador com o painel encaixado (2026-12-11): o "Finalizar" da tela de finalizar
+    com 409 abre o painel e a tela FECHA (sem finalizar), "Finalizar" no painel só segue com
+    zero pendente e chama o finaliza de novo; a sessão reaberta por "Conflitos pendentes" diz
+    a origem pelo modo (merge: "Finalizar", que chama o fluxo do Finalizar; pull: "Atualizar
+    com o lote", que repete o pedido e entrega a resposta).
+
+    Como reprova o código anterior: o controlador chamava `exec()` e esperava (a tela de
+    finalizar ficava aberta atrás e o finaliza só voltava depois do painel); a sessão de
+    merge reaberta vinha sem botão final ("Finalizar" ausente), e `openPendingConflicts` não
+    recebia `onFinish` nem `onSettled` (TypeError)."""
+    from qgis.PyQt.QtCore import QTimer
+    from SAP_Operador.modules.sap.widgets.endActivityDialog import EndActivityDialog
+    check=c.check; estado=c.estado; sap=c.sap
+    fim=[]; sap.afterEndActivity=lambda message:fim.append(message)
+    estado.items=[item_edicao(c)]; estado.sessao_repo=estado.lote
+    tela=EndActivityDialog(sap,False,1); tela.nameLe.setText(sap.getUserName().lower()); tela.updateEndButton()
+    tela.show(); antes=len(estado.finalizacoes); avisos=len(c.log['mensagens'])
+    tela.endBtn.click(); esperar(100)
+    painel=getattr(sap,'conflictDialog',None)
+    textos=[m['texto'] for m in c.log['mensagens'][avisos:]]
+    check('Finalizar com 409: o painel abre com "Finalizar", a tela de finalizar fecha sem finalizar e diz onde concluir',
+          painel is not None and painel.is_open() and painel.retry.text()=='Finalizar' and not tela.isVisible() and
+          tela.result()==0 and len(estado.finalizacoes)==antes+1 and not fim and
+          any('continua em execução' in t and 'painel de conflitos' in t for t in textos),
+          (painel is not None and painel.retry.text(),tela.isVisible(),len(estado.finalizacoes)-antes,textos))
+    aceito=painel.accept()
+    check('"Finalizar" no painel com pendente: recusado, nenhum finaliza a mais',
+          aceito is False and painel.is_open() and len(estado.finalizacoes)==antes+1 and not fim)
+    painel.select_item(*chave_de(estado.items[0])); painel.guard(lambda:painel.decide('theirs'))
+    painel.retry.click(); esperar(100)
+    check('"Finalizar" no painel com zero pendente: o finaliza de novo e o fim chega ao controlador do projeto',
+          len(estado.finalizacoes)==antes+2 and fim==['Atividade finalizada com sucesso.'] and not painel.is_open(),
+          (len(estado.finalizacoes)-antes,fim))
+
+    # Sessão de merge reaberta por "Conflitos pendentes": a origem é o Finalizar.
+    estado.items=[item_edicao(c)]; estado.sessao_guardada=None; fluxo=[]; respostas=[]
+    sap.lastConflict={'atividade_id':sap.getActivityDataModel().getId(),'sessao_id':estado.sessao,'repo_id':estado.lote}
+    resposta=sap.openPendingConflicts(None,onSettled=respostas.append,onFinish=lambda:fluxo.append('finalizar'))
+    painel=sap.conflictDialog
+    check('"Conflitos pendentes" na sessão de merge: "Finalizar" no painel e o aviso diz o mesmo nome',
+          painel.retry.text()=='Finalizar' and '"Finalizar" no próprio painel finaliza a atividade' in resposta.get('mensagem',''),
+          (painel.retry.text(),resposta))
+    painel.select_item(*chave_de(estado.items[0])); painel.guard(lambda:painel.decide('theirs')); painel.retry.click(); esperar(100)
+    check('"Finalizar" no painel da sessão reaberta chama o fluxo do Finalizar (com as verificações)',fluxo==['finalizar'],fluxo)
+
+    # Sessão de pull reaberta: a origem é o Atualizar.
+    estado.sessao_repo=estado.atividade; estado.items=[item_edicao(c)]; antes=len(estado.atualizacoes)
+    sap.lastConflict={'atividade_id':sap.getActivityDataModel().getId(),'sessao_id':estado.sessao,'repo_id':estado.atividade}
+    resposta=sap.openPendingConflicts(None,onSettled=respostas.append)
+    painel=sap.conflictDialog
+    check('"Conflitos pendentes" na sessão de pull: "Atualizar com o lote" no painel e no aviso',
+          painel.retry.text()=='Atualizar com o lote' and '"Atualizar com o lote" no próprio painel' in resposta.get('mensagem',''),
+          (painel.retry.text(),resposta))
+    painel.select_item(*chave_de(estado.items[0])); painel.guard(lambda:painel.decide('theirs')); painel.retry.click(); esperar(100)
+    check('"Atualizar com o lote" no painel repete o pedido e entrega a resposta atualizada',
+          len(estado.atualizacoes)==antes+1 and respostas and respostas[-1].get('atualizado') is True,
+          (estado.atualizacoes[antes:],respostas))
+    estado.sessao_repo=estado.lote; sap.afterEndActivity=None

@@ -7,6 +7,13 @@ from SAP_Operador.modules.sap.api.sapHttp import VersioningConflict, avisoDoVers
 from SAP_Operador.modules.versionamento import andamento
 from qgis.PyQt import QtCore, uic, QtWidgets
 
+# O 409 com sessão no finaliza e no atualizar, com o painel de conflitos aberto (2026-12-11).
+CONFLICTS_IN_PANEL = ('A atividade continua em execução: há conflitos de integração a resolver. Resolva-os no painel '
+                      'de conflitos, à direita do mapa; com zero pendente, "Finalizar" no próprio painel conclui a finalização.')
+CONFLICTS_IN_PANEL_UPDATE = ('Conflitos a decidir no painel à direita do mapa: com zero pendente, "{0}" no próprio painel '
+                             'aplica a atualização.')
+
+
 class RemoteSapCtrl(SapCtrl):
     
     def __init__(self, 
@@ -27,6 +34,10 @@ class RemoteSapCtrl(SapCtrl):
         # A sessão do último 409 de versionamento (finaliza ou atualizar) nesta
         # sessão do QGIS: {atividade_id, sessao_id, repo_id}, para "Conflitos pendentes".
         self.lastConflict = None
+        # Quem limpa o projeto depois do finaliza concluído pelo painel de conflitos
+        # (o controlador do painel de produção põe aqui o `resetProject`); recebe a
+        # mensagem do SAP.
+        self.afterEndActivity = None
 
     def setupActivityDataModel(self, data):
         # O login e a senha do SAP não entram mais no pacote: serviam de
@@ -90,7 +101,12 @@ class RemoteSapCtrl(SapCtrl):
     def showInfoMessageBox(self, parent, title, message):
         parent = self.qgis.getMainWindow() if not parent else parent
         infoMessageBox = self.messageFactory.createMessage('InfoMessageBox')
-        infoMessageBox.show(parent, title, message)    
+        infoMessageBox.show(parent, title, message)
+
+    def showWarningMessageBox(self, parent, title, message):
+        parent = self.qgis.getMainWindow() if not parent else parent
+        warningMessageBox = self.messageFactory.createMessage('WarningMessageBox')
+        warningMessageBox.show(parent, title, message)
         
     def authUser(self, user, password, server):
         response = self.sapApi.loginUser(
@@ -177,17 +193,49 @@ class RemoteSapCtrl(SapCtrl):
         return response
 
     def endActivity(self, data):
-        # Versionado: um 409 com sessao_id abre a tela de conflitos; resolvidos,
-        # "Finalizar de novo" chama o finaliza outra vez. Fechar a tela mantém a
-        # atividade em execução.
-        while True:
-            try:
-                return self.sapApi.endActivity(data)
-            except VersioningConflict as conflict:
-                if not self.resolveVersioningConflict(conflict.answer):
-                    raise Exception(
-                        'A atividade continua em execução: há conflitos de integração a resolver antes de finalizar.'
-                    )
+        # Versionado: um 409 com sessao_id abre o painel de conflitos, encaixado à
+        # direita do mapa e sem travar o QGIS (decisão do chefe da DGEO de 2026-12-11),
+        # e devolve na hora a exceção com `painelDeConflitos` (a tela de finalizar
+        # fecha). "Finalizar" no painel, aceito só com zero pendente, chama o finaliza
+        # de novo (`finishAfterConflicts`). Fechar o painel mantém a atividade em execução.
+        try:
+            return self.sapApi.endActivity(data)
+        except VersioningConflict as conflict:
+            opened = self.resolveVersioningConflict(
+                conflict.answer, action='Finalizar', onAccepted=lambda: self.finishAfterConflicts(data)
+            )
+            if not opened:
+                raise Exception(
+                    'A atividade continua em execução: há conflitos de integração a resolver antes de finalizar.'
+                )
+            error = Exception(CONFLICTS_IN_PANEL)
+            error.painelDeConflitos = True
+            raise error
+
+    def finishAfterConflicts(self, data):
+        """"Finalizar" no painel de conflitos, aceito com zero pendente: o finaliza de novo.
+        Concluído, chama `afterEndActivity` com a mensagem do SAP (o projeto se limpa como
+        depois da tela de finalizar); um novo 409 com sessão abre o painel outra vez; o
+        andamento e a recusa do serviço viram aviso, o resto erro, e a atividade segue em
+        execução. Devolve a mensagem do SAP, ou None."""
+        parent = self.qgis.getMainWindow()
+        try:
+            message = self.endActivity(data)
+        except Exception as error:
+            if getattr(error, 'painelDeConflitos', False):
+                return None
+            aviso = avisoDoVersionamento(error)
+            if aviso is not None:
+                if aviso:
+                    self.showWarningMessageBox(parent, 'Aviso', aviso)
+                return None
+            self.showErrorMessageBox(parent, 'Erro', str(error))
+            return None
+        if callable(self.afterEndActivity):
+            self.afterEndActivity(message)
+        else:
+            self.showInfoMessageBox(parent, 'Aviso', message or 'Atividade finalizada.')
+        return message
 
     def _versioningClient(self):
         """(cliente do repasse, seção `versionamento` do pacote) da atividade aberta."""
@@ -200,12 +248,49 @@ class RemoteSapCtrl(SapCtrl):
         serviceBase = camadas.base(versioning, self.sapApi.getServer())
         return connection_for(serviceBase).client, versioning
 
-    def resolveVersioningConflict(self, answer, parent=None, retryLabel='Finalizar de novo'):
-        """Abre a tela de conflitos da sessão do 409; True quando o operador pede para repetir
-        (finalizar ou atualizar de novo). A sessão fica lembrada para "Conflitos pendentes"."""
-        from SAP_Operador.modules.versionamento.painel import (
-            ConflictDialog, ConflictPayload, SessionResolver, session_repository
+    def conflictContext(self):
+        """O contexto da atividade aberta para o painel de conflitos (id, lote, UT e se é a
+        integração do lote), lido do pacote; None quando o pacote não se lê."""
+        from SAP_Operador.modules.versionamento.conflitos.atividade import ActivityContext
+        try:
+            return ActivityContext.from_package(self.activityDataModel.getData())
+        except Exception as error:
+            from qgis.core import QgsMessageLog, Qgis
+            QgsMessageLog.logMessage(
+                'Contexto da atividade para o painel de conflitos não lido ({0}).'.format(error),
+                'SAP Versionamento', Qgis.MessageLevel.Warning
+            )
+            return None
+
+    def openConflictPanel(self, client, versioning, repo, payload, parent=None, action=None,
+                          onAccepted=None, onRejected=None):
+        """Abre o painel de conflitos da sessão, encaixado à direita do mapa, sem esperar.
+        `action` é a origem da sessão ('Finalizar' ou 'Atualizar'): o botão final e o aviso
+        dizem "Finalizar" ou "Atualizar com o lote" ("com a base" na integração). O
+        `onAccepted` roda quando o painel aceita (zero pendente relido no servidor); o
+        `onRejected`, quando o operador fecha. Devolve o painel."""
+        from SAP_Operador.modules.versionamento.painel import ConflictDialog, SessionResolver
+        self.conflictDialog = ConflictDialog(
+            parent or self.qgis.getMainWindow(),
+            SessionResolver(client, repo, payload.session, versioning['repo_id'], sap=self.sessionRoutes()),
+            payload,
+            action,
+            atividade=self.conflictContext()
         )
+        if callable(onAccepted):
+            self.conflictDialog.accepted.connect(onAccepted)
+        if callable(onRejected):
+            self.conflictDialog.rejected.connect(onRejected)
+        self.conflictDialog.open()
+        return self.conflictDialog
+
+    def resolveVersioningConflict(self, answer, parent=None, retryLabel=None, action=None,
+                                  onAccepted=None, onRejected=None):
+        """Abre o painel de conflitos da sessão do 409 (sem esperar); devolve o painel, ou
+        False quando o 409 não traz sessão ou a atividade não é versionada. A sessão fica
+        lembrada para "Conflitos pendentes". `retryLabel` é o nome antigo da origem
+        ("Finalizar de novo", "Atualizar de novo"), aceito no lugar de `action`."""
+        from SAP_Operador.modules.versionamento.painel import ConflictPayload, session_repository
         payload = ConflictPayload(answer)
         client, versioning = self._versioningClient()
         if not (payload.valid and versioning):
@@ -214,20 +299,18 @@ class RemoteSapCtrl(SapCtrl):
         self.lastConflict = {
             'atividade_id': self.activityDataModel.getId(), 'sessao_id': payload.session, 'repo_id': repo
         }
-        self.conflictDialog = ConflictDialog(
-            parent or self.qgis.getMainWindow(),
-            SessionResolver(client, repo, payload.session, versioning['repo_id'], sap=self.sessionRoutes()),
-            payload,
-            retryLabel
+        return self.openConflictPanel(
+            client, versioning, repo, payload, parent, action or retryLabel or 'Finalizar', onAccepted, onRejected
         )
-        return self.conflictDialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
 
-    def updateVersionedActivity(self, parent=None):
+    def updateVersionedActivity(self, parent=None, onSettled=None):
         """"Atualizar com o lote" ("Atualizar com a base" na integração do lote, decisão do
         chefe da DGEO de 2026-12-07): o pull do lote (ou da base, na integração) no clone
         da atividade (ou no lote), pela rota do SAP (`POST /api/versionamento/atividade/:id/atualizar`).
-        O 409 com sessão abre a tela de conflitos; "Atualizar de novo" repete o pedido, e o
-        SAP retoma a sessão resolvida. O 409 `operacao_em_andamento` do pull a camada HTTP
+        O 409 com sessão abre o painel de conflitos sem esperar (2026-12-11) e devolve na hora
+        `emConflito`; "Atualizar com o lote" no painel, com zero pendente, repete o pedido (o
+        SAP retoma a sessão resolvida) e entrega a resposta a `onSettled`; fechar o painel
+        entrega a `onSettled` o aviso de "Conflitos pendentes". O 409 `operacao_em_andamento` do pull a camada HTTP
         espera sozinha, com a barra de progresso; chega aqui quando o operador para de
         esperar (`avisado`: a barra já avisou) ou quando a operação em andamento é a
         finalização da atividade. Ele e a recusa do serviço (`recusa_versionamento`) são
@@ -238,12 +321,21 @@ class RemoteSapCtrl(SapCtrl):
             try:
                 response = self.sapApi.httpPostJson(url=url, postData={})
             except VersioningConflict as conflict:
-                if self.resolveVersioningConflict(conflict.answer, parent, 'Atualizar de novo'):
-                    continue
-                return {
+                pending = {
                     'atualizado': False, 'erro': True,
                     'mensagem': 'O clone não foi atualizado: há conflitos com {0} a decidir. '
                                 'Use "Conflitos pendentes" para voltar a eles.'.format(self.pullParent())
+                }
+                opened = self.resolveVersioningConflict(
+                    conflict.answer, parent, action='Atualizar',
+                    onAccepted=lambda: self._settled(self.updateVersionedActivity(parent, onSettled), onSettled),
+                    onRejected=lambda: self._settled(pending, onSettled)
+                )
+                if not opened:
+                    return pending
+                return {
+                    'atualizado': False, 'erro': False, 'aviso': True, 'emConflito': True,
+                    'mensagem': CONFLICTS_IN_PANEL_UPDATE.format(andamento.pull_button_text(self.activityDataModel.getVersioning()))
                 }
             except Exception as error:
                 if avisoDoVersionamento(error) is not None:
@@ -259,6 +351,12 @@ class RemoteSapCtrl(SapCtrl):
                 'mensagem': ('Lote atualizado com a base; as camadas da integração foram relidas.' if self.isIntegration() else
                              'Clone atualizado com o lote; as camadas da atividade foram relidas.')
             }
+
+    @staticmethod
+    def _settled(answer, onSettled):
+        if callable(onSettled):
+            onSettled(answer)
+        return answer
 
     def getStoredConflictSession(self):
         """A sessão com conflito que o SAP guarda no repositório da atividade
@@ -324,13 +422,16 @@ class RemoteSapCtrl(SapCtrl):
             )
         return self.sapApi.getLotPresence(lotId)
 
-    def openPendingConflicts(self, parent=None):
+    def openPendingConflicts(self, parent=None, onSettled=None, onFinish=None):
         """"Conflitos pendentes": reabre a sessão com conflito da atividade (a que o SAP
-        guarda, a do último 409 desta sessão do QGIS ou a de pull preparada no clone).
-        Resolvida a sessão do pull, "Atualizar com o lote" ("Atualizar com a base" na
-        integração do lote) a aplica; a do merge se aplica
-        ao finalizar. Devolve {'atualizado', 'mensagem', 'erro'}."""
-        from SAP_Operador.modules.versionamento.painel import ConflictDialog, SessionResolver, pending_session
+        guarda, a do último 409 desta sessão do QGIS ou a de pull preparada no clone), no
+        painel encaixado, sem esperar. A origem da sessão sai do modo dela, que é exato: o
+        pull só nasce do "Atualizar" e o merge só do "Finalizar". Na do pull, "Atualizar com
+        o lote" ("com a base" na integração do lote) no painel, com zero pendente, repete o
+        pedido e entrega a resposta a `onSettled`; na do merge, "Finalizar" no painel chama
+        `onFinish` (o fluxo inteiro do Finalizar, com as verificações) ou, sem ele, diz para
+        finalizar. Devolve na hora {'atualizado', 'mensagem', 'erro'}."""
+        from SAP_Operador.modules.versionamento.painel import pending_session
         client, versioning = self._versioningClient()
         if not versioning:
             return {'atualizado': False, 'erro': True, 'mensagem': 'A atividade aberta não é de base versionada.'}
@@ -347,20 +448,22 @@ class RemoteSapCtrl(SapCtrl):
         payload, repo, mode = found
         self.lastConflict = {'atividade_id': self.activityDataModel.getId(), 'sessao_id': payload.session, 'repo_id': repo}
         pull = mode == 'pull'
-        self.conflictDialog = ConflictDialog(
-            parent or self.qgis.getMainWindow(),
-            SessionResolver(client, repo, payload.session, versioning['repo_id'], sap=self.sessionRoutes()),
-            payload,
-            andamento.pull_button_text(versioning) if pull else None
-        )
-        accepted = self.conflictDialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
-        if accepted and pull:
-            return self.updateVersionedActivity(parent)
+        if pull:
+            def accepted():
+                self._settled(self.updateVersionedActivity(parent, onSettled), onSettled)
+        else:
+            def accepted():
+                if callable(onFinish):
+                    return onFinish()
+                return self._settled({'atualizado': False, 'erro': False,
+                                      'mensagem': 'Decisões gravadas. Finalize a atividade para aplicar a integração.'}, onSettled)
+        action = 'Atualizar' if pull else 'Finalizar'
+        self.openConflictPanel(client, versioning, repo, payload, parent, action, accepted)
+        name = andamento.pull_button_text(versioning) if pull else 'Finalizar'
         return {
             'atualizado': False, 'erro': False,
-            'mensagem': ('Decisões gravadas. Use "{0}" para aplicar a atualização.'.format(andamento.pull_button_text(versioning))
-                         if pull else
-                         'Decisões gravadas. Finalize a atividade para aplicar a integração.')
+            'mensagem': 'Sessão com conflito aberta no painel à direita do mapa: com zero pendente, '
+                        '"{0}" no próprio painel {1}.'.format(name, 'aplica a atualização' if pull else 'finaliza a atividade')
         }
 
     def getErrorsTypes(self):

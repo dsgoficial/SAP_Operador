@@ -161,7 +161,8 @@ def teto_conflito(c):
     dialog=prova_conflitos.abrir(c,[item])
     pedidos=[p for p in estado.pedidos[marca:] if p['method']=='GET' and p['path'].endswith('/geometry')]
     lido=(dialog.current() or {}).get('theirs') or {}
-    dialog.reason.setText('fica a geometria da atividade'); dialog.mine.click()
+    # Desde 2026-12-11 "Usar a minha" só preenche o Resultado, e "Gravar o resultado" grava.
+    dialog.allMine.click(); dialog.reason.setText('fica a geometria da atividade'); dialog.edit.click()
     enviado=prova_conflitos.resolves(c,marca)
     result=(enviado[-1]['body'].get('result') if enviado else None) or {}
     guardada=sf.geojson_de_wkb(base64.b64decode(result['geometry_wkb'])) if result.get('geometry_wkb') else result.get('geometry')

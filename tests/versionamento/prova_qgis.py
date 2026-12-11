@@ -73,7 +73,9 @@ Cenários:
   `arvore_e_teclado`, `justificativa_ao_descartar`, `mudar_decisao`,
   `ambas_na_inclusao`, `ambas_lado_renumerado`, `sentido_inverter`, `editar_no_mapa`,
   `validacao_bloqueia`, `aplicar_filtrados`, `revisado_persistente`,
-  `divergencia_e_previa`, `presenca`, `somente_leitura` e `recibo`. Cada um
+  `divergencia_e_previa`, `presenca`, `somente_leitura` e `recibo`; e o painel
+  encaixado (decisões do chefe de 2026-12-11): `painel_encaixado`,
+  `resultado_composto`, `mudou_ao_redor` e `finalizar_pelo_painel`. Cada um
   diz no cabeçalho como reprova o código anterior.
 - Pendências decididas pelo chefe em 2026-12-05, em `prova_pendencias.py` (o
   mesmo comando, com o nome do cenário): `fila_vazia` (D8),
@@ -593,16 +595,38 @@ def versionado(ctrl,sap,estado,layers,iface,project):
     check('histórico da feição',history.table.rowCount()>=2,history.table.rowCount())
 
     # Finalizar com 409 e resolver ------------------------------------------------------
-    chosen={}
+    # Desde 2026-12-11 o painel é encaixado e não espera: o finaliza para na hora com
+    # `painelDeConflitos`, e "Finalizar" no painel (zero pendente) chama a segunda vez.
+    from qgis.PyQt.QtCore import QTimer
+    chosen={}; fim=[]
+    sap.afterEndActivity=lambda message:fim.append(message)
+    realOpen=painel.ConflictDialog.open
     def run(dialog):
+        realOpen(dialog)
+        chosen['rotulo']=dialog.retry.text()
         dialog.table.selectRow(0)
         chosen['item']=dialog.current()
         dialog.decide('mine',reason='o meu vale',ask=False)
         chosen['pendentes']=dialog.pending
-        return QtWidgets.QDialog.DialogCode.Accepted
-    painel.ConflictDialog.exec=run
-    message=sap.endActivity({'atividade_id':101,'sem_correcao':False})
-    check('finaliza: 409, tela de conflito e segunda chamada',len(estado.finalizacoes)==2 and 'finalizada' in message,(len(estado.finalizacoes),message))
+        QTimer.singleShot(0,dialog.retry.click)
+        return dialog
+    def finalizar(abrir):
+        painel.ConflictDialog.open=abrir; antes=len(estado.finalizacoes); fim.clear()
+        try:
+            try:
+                sap.endActivity({'atividade_id':101,'sem_correcao':False}); parado=None
+            except Exception as error:
+                parado=str(error) if getattr(error,'painelDeConflitos',False) else 'outro: '+str(error)
+            na_hora=len(estado.finalizacoes)-antes
+            esperar(300)
+        finally:
+            painel.ConflictDialog.open=realOpen
+        return parado,na_hora,len(estado.finalizacoes)-antes
+    parado,na_hora,chamadas=finalizar(run)
+    message=fim[0] if fim else ''
+    check('finaliza: 409, o painel abre com "Finalizar" e o finaliza para na hora; "Finalizar" no painel chama a segunda vez',
+          parado and 'continua em execução' in parado and na_hora==1 and chosen.get('rotulo')=='Finalizar' and chamadas==2 and
+          'finalizada' in message,(parado,na_hora,chamadas,chosen.get('rotulo'),fim))
     sessionCalls=[p['path'] for p in estado.pedidos if '/sessions/' in p['path']]
     check('sessão do merge lida no repositório que o 409 diz (o pai)',sessionCalls and all('/repos/'+estado.lote+'/' in p for p in sessionCalls),sessionCalls)
     decision=estado.decisoes[-1]
@@ -611,8 +635,7 @@ def versionado(ctrl,sap,estado,layers,iface,project):
     check('sem conflito pendente depois',chosen.get('pendentes')==0)
     # Conflito do PULL: a sessão mora no próprio clone, e o 409 diz o repo_id dele.
     before=len(estado.pedidos); estado.sessao_repo=estado.atividade; estado.items[0]['status']='conflict'
-    painel.ConflictDialog.exec=run
-    message=sap.endActivity({'atividade_id':101,'sem_correcao':False})
+    finalizar(run); message=fim[0] if fim else ''
     pullCalls=[p['path'] for p in estado.pedidos[before:] if '/sessions/' in p['path']]
     check('sessão do pull lida no próprio clone (repo_id do 409 igual ao do pacote)',
           pullCalls and all('/repos/'+estado.atividade+'/' in p for p in pullCalls) and 'finalizada' in message and estado.items[0]['status']=='resolved',
@@ -625,14 +648,20 @@ def versionado(ctrl,sap,estado,layers,iface,project):
     from SAP_Operador.modules.versionamento.painel import ConflictPayload
     check('sem repo_id no 409, a sessão é a do pai (status.parent_id)',
           painel.session_repository(client,estado.atividade,ConflictPayload({'dados':{'sessao_id':estado.sessao}}))==estado.lote)
-    # Fechar a tela sem resolver mantém a atividade e diz por quê.
+    # Fechar o painel sem resolver mantém a atividade e diz por quê.
     estado.items[0]['status']='conflict'
-    painel.ConflictDialog.exec=lambda dialog:QtWidgets.QDialog.DialogCode.Rejected
-    try:
-        sap.endActivity({'atividade_id':101,'sem_correcao':False}); kept=False
-    except Exception as error:
-        kept='continua em execução' in str(error)
-    check('fechar a tela de conflito mantém a atividade em execução',kept)
+    def fechar(dialog):
+        realOpen(dialog); QTimer.singleShot(0,dialog.reject); return dialog
+    parado,na_hora,chamadas=finalizar(fechar)
+    check('fechar o painel de conflito mantém a atividade em execução: nenhum finaliza a mais',
+          parado and 'continua em execução' in parado and chamadas==1 and not fim,(parado,chamadas,fim))
+    # "Finalizar" chamado com pendente (o botão desligado, ou direto): nada segue.
+    def com_pendente(dialog):
+        realOpen(dialog); chosen['aceito']=dialog.accept(); QTimer.singleShot(0,dialog.reject); return dialog
+    parado,na_hora,chamadas=finalizar(com_pendente)
+    check('"Finalizar" no painel com pendente: recusado, nenhum finaliza a mais',
+          chosen.get('aceito') is False and chamadas==1 and not fim,(chosen.get('aceito'),chamadas,fim))
+    sap.afterEndActivity=None
     justificativa(client,estado,painel,QtWidgets)
 
     # Botão "Versionamento" no quadro da atividade -----------------------------------
@@ -679,20 +708,22 @@ def justificativa(client,estado,painel,QtWidgets):
             return QtWidgets.QDialog.DialogCode.Accepted if accepted else QtWidgets.QDialog.DialogCode.Rejected
         return run
 
-    # "Manter o deles" pelo botão, sem justificativa: fica com a edição do outro, nada se descarta.
+    # "Usar a outra" em todos os campos e gravar, sem completar a justificativa: fica com a edição
+    # do outro, nada se descarta, e vai a justificativa que a escolha sugere (decisão do chefe de
+    # 2026-12-11; antes, o nome da decisão "Manter o deles (sem justificativa)").
     dialog=aberta(); decided=len(estado.decisoes); refused=len(estado.resolucoes_recusadas)
-    dialog.theirs.click()
+    dialog.allTheirs.click(); dialog.edit.click()
     decision=estado.decisoes[-1] if len(estado.decisoes)>decided else None
-    check('"Manter o deles" sem justificativa: grava com "Manter o deles (sem justificativa)"',
-          decision is not None and decision['reason']=='Manter o deles (sem justificativa)' and
+    check('"Usar a outra" em todos e gravar sem completar: grava com a sugerida "Usei a do lote."',
+          decision is not None and decision['reason']=='Usei a do lote.' and
           decision['result']['properties']['nome']=='Lago A do lote' and len(estado.resolucoes_recusadas)==refused and
           item['status']=='resolved',(decision,estado.resolucoes_recusadas[refused:],dialog.notice.text()))
     # "Manter o meu" descarta a edição do outro (decisão do chefe de 2026-12-03): em branco,
     # ou só de espaços, recusado na tela, sem pedido; com a justificativa, grava.
     for typed in ('','   '):
         dialog=aberta(); sent=resolves()
-        dialog.reason.setText(typed); dialog.mine.click()
-        check('"Manter o meu" com justificativa '+('em branco' if not typed else 'só de espaços')+
+        dialog.allMine.click(); dialog.reason.setText(typed); dialog.edit.click()
+        check('"Usar a minha" em todos com justificativa '+('em branco' if not typed else 'só de espaços')+
               ': recusado na tela (descarta a edição do outro), sem pedido',
               resolves()==sent and item['status']=='conflict' and
               dialog.notice.text().startswith(painel.conflict_rules.DISCARD_REASON_REQUIRED),(resolves()-sent,dialog.notice.text()))
@@ -1167,12 +1198,15 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
           getattr(dialog,'rows',None)==['nome','tipo_massa_dagua','subfase_id','$geometry'],getattr(dialog,'rows',None))
     check('escolhas iniciais: conflito fica no meu, o campo que só o lote mudou vem do lote, a geometria que só eu mudei é a minha',
           dialog.choices()=={'nome':'mine','tipo_massa_dagua':'theirs','subfase_id':'mine','$geometry':'mine'},dialog.choices())
-    check('campo em conflito marcado na tabela',dialog.fields.item(0,0).text()=='nome (conflito)' and
+    # A ordem da grade desde 2026-12-11: Campo, Resultado, Minha edição, a outra e Original.
+    check('campo em conflito marcado na tabela, e o Resultado logo depois do Campo, começando pela minha',
+          dialog.fields.item(0,0).text()=='nome (conflito)' and dialog.fields.item(0,1).text()=='Lago A da atividade' and
           dialog.fields.item(0,2).text()=='Lago A da atividade' and dialog.fields.item(0,3).text()=='Lago A do lote' and
-          dialog.fields.item(0,1).text()=='Lago A',[dialog.fields.item(0,c).text() for c in range(4)])
+          dialog.fields.item(0,4).text()=='Lago A',[dialog.fields.item(0,c).text() for c in range(5)])
     screen=QtWidgets.QApplication.primaryScreen().availableGeometry()
-    check('a tela cabe na tela disponível (1366x768 e menores)',dialog.width()<=screen.width() and dialog.height()<=screen.height(),
-          (dialog.width(),dialog.height(),screen.width(),screen.height()))
+    hint=dialog.minimumSizeHint()
+    check('o painel cabe na tela disponível (1366x768 e menores)',hint.width()<=screen.width() and hint.height()<=screen.height(),
+          (hint.width(),hint.height(),screen.width(),screen.height()))
 
     # 2. A prévia no mapa: três bandas no SRC do mapa (EPSG:31982), transformadas de 4674.
     drawn=sorted(dialog.preview.geometries)
@@ -1211,10 +1245,11 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
     dialog=aberta(item)
     dialog.set_choice('nome','theirs'); dialog.edit.click()
     decision=estado.decisoes[-1]
-    check('mistura dos lados sem digitar: grava, com "Composição por campo (sem justificativa)" e o resumo',
+    # Desde 2026-12-11 vai a justificativa que a escolha sugere ("Valor composto: ...").
+    check('mistura dos lados sem digitar: grava, com a sugerida "Valor composto: ..."',
           decision['result']['properties']=={'nome':'Lago A do lote','tipo_massa_dagua':2,'subfase_id':7} and
           decision['result']['geometry']==item['theirs']['geometry'] and
-          decision['reason'].startswith(painel.COMPOSED_UNJUSTIFIED+': ') and 'outra: nome' in decision['reason'],decision)
+          decision['reason']=='Valor composto: nome da outra; tipo_massa_dagua da outra; geometria da minha.',decision)
 
     # 6. Geometria do lote com os campos meus: a geometria é escolha à parte.
     dialog=aberta(item)
@@ -1225,11 +1260,11 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
           decision['result']['geometry']==item['ours']['geometry'] and decision['result']['properties']['nome']=='Lago A da atividade',decision)
 
     # 7. Os atalhos e a exclusão.
-    dialog=aberta(item); dialog.reason.setText('o meu vale'); dialog.mine.click()
-    check('"Manter a minha" grava a atividade inteira (no merge, a origem)',
+    dialog=aberta(item); dialog.allMine.click(); dialog.reason.setText('o meu vale'); dialog.edit.click()
+    check('"Usar a minha" em todos e gravar: a atividade inteira (no merge, a origem)',
           estado.decisoes[-1]['result']==item['theirs'] and estado.decisoes[-1]['reason']=='o meu vale',estado.decisoes[-1])
-    dialog=aberta(item); dialog.theirs.click()
-    check('"Manter tudo o deles" grava o lote inteiro',estado.decisoes[-1]['result']==item['ours'],estado.decisoes[-1])
+    dialog=aberta(item); dialog.allTheirs.click(); dialog.edit.click()
+    check('"Usar a outra" em todos e gravar: o lote inteiro',estado.decisoes[-1]['result']==item['ours'],estado.decisoes[-1])
     dialog=aberta(item); sent=len(resolves())
     dialog.delete.setChecked(True); dialog.edit.click()
     check('excluir no resultado sem justificativa: recusado (nenhum lado excluiu)',len(resolves())==sent and
@@ -1255,8 +1290,8 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
             'theirs':copia(estado.features['cobter_massa_dagua_a'][estado.f2]),'result':None}
     dialog=aberta(absent)
     check('depreciação: só "Aceitar a depreciação", sem os atalhos e com a tabela travada',
-          not dialog.deprecation.isHidden() and dialog.mine.isHidden() and dialog.theirs.isHidden() and dialog.edit.isHidden() and
-          not any(combo.isEnabled() for combo in dialog.combos.values()))
+          not dialog.deprecation.isHidden() and dialog.allMine.isHidden() and dialog.useTheirs.isHidden() and dialog.edit.isHidden() and
+          not any(dialog.result_editable(name) for name in dialog.rows))
     realExec=painel.Form.exec
     try:
         painel.Form.exec=preencher(QtWidgets,{'reason':''},{})
@@ -1304,37 +1339,46 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
     # 409 do pull: abre a tela de conflitos (sessão no clone); resolvida, atualiza de novo.
     estado.items=[item_campo_a_campo(estado,servidor_falso)]; estado.sessao_repo=estado.atividade
     seen={}
+    from qgis.PyQt.QtCore import QTimer
+    realOpen=painel.ConflictDialog.open
     def resolver(dialog):
+        realOpen(dialog)
         seen['repo']=dialog.resolver.repo; seen['rotulo']=dialog.retry.text()
         dialog.table.selectRow(0); dialog.decide('mine',reason='o meu vale',ask=False)
-        return QtWidgets.QDialog.DialogCode.Accepted
-    realDialogExec=painel.ConflictDialog.exec
+        QTimer.singleShot(0,dialog.retry.click)
+        return dialog
     try:
-        painel.ConflictDialog.exec=resolver
+        painel.ConflictDialog.open=resolver
         asked=len(estado.atualizacoes)
-        panel.pull.click()
+        panel.pull.click(); seen['na_hora']=panel.notice.text()
+        esperar(300)
     finally:
-        painel.ConflictDialog.exec=realDialogExec
-    check('atualizar com 409: a tela de conflitos abre na sessão do clone e o pedido se repete',
-          seen.get('repo')==estado.atividade and seen.get('rotulo')=='Atualizar de novo' and len(estado.atualizacoes)==asked+2 and
+        painel.ConflictDialog.open=realOpen
+    # O botão final diz o que a sessão pede (2026-12-11): "Atualizar com o lote", não "Atualizar de novo".
+    # O painel não espera (2026-12-11): na hora, o aviso de que os conflitos estão no painel.
+    check('atualizar com 409: o painel abre na sessão do clone, com "Atualizar com o lote", e o pedido se repete ao aceitar',
+          seen.get('repo')==estado.atividade and seen.get('rotulo')=='Atualizar com o lote' and len(estado.atualizacoes)==asked+2 and
+          seen.get('na_hora','').startswith('Conflitos a decidir no painel') and
           estado.items[0]['status']=='resolved' and 'atualizado' in panel.notice.text(),(seen,estado.atualizacoes[asked:],panel.notice.text()))
 
     # Conflitos pendentes ---------------------------------------------------------------
     estado.items=[item_campo_a_campo(estado,servidor_falso)]
+    def fechar(dialog):
+        realOpen(dialog); QTimer.singleShot(0,dialog.reject); return dialog
     try:
-        painel.ConflictDialog.exec=lambda dialog:QtWidgets.QDialog.DialogCode.Rejected
-        panel.pull.click()
+        painel.ConflictDialog.open=fechar
+        panel.pull.click(); esperar(300)
     finally:
-        painel.ConflictDialog.exec=realDialogExec
-    check('atualizar com 409 e a tela fechada: o aviso aponta "Conflitos pendentes"','Conflitos pendentes' in panel.notice.text(),panel.notice.text())
+        painel.ConflictDialog.open=realOpen
+    check('atualizar com 409 e o painel fechado: o aviso aponta "Conflitos pendentes"','Conflitos pendentes' in panel.notice.text(),panel.notice.text())
     for rota in (True,False):
         estado.rota_sessao=rota; sap.lastConflict=None; seen.clear(); before=len(estado.pedidos)
         try:
-            painel.ConflictDialog.exec=lambda dialog:(seen.update(repo=dialog.resolver.repo,sessao=dialog.resolver.session),
-                                                       QtWidgets.QDialog.DialogCode.Rejected)[1]
+            painel.ConflictDialog.open=lambda dialog:(seen.update(repo=dialog.resolver.repo,sessao=dialog.resolver.session),
+                                                       realOpen(dialog),dialog.reject())[1]
             panel.conflictsButton.click()
         finally:
-            painel.ConflictDialog.exec=realDialogExec
+            painel.ConflictDialog.open=realOpen
         paths=[p['path'] for p in estado.pedidos[before:]]
         via=('/api/versionamento/atividade/101/sessao' in paths) if rota else any(p.endswith('/repos/'+estado.atividade+'/sessions') for p in paths)
         check('"Conflitos pendentes" reabre a sessão '+('guardada pelo SAP' if rota else 'de pull do clone (servidor sem a rota)'),

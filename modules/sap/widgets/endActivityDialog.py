@@ -70,6 +70,13 @@ class EndActivityDialog(SapDialog):
             self.accept()
         except Exception as e:
             QtWidgets.QApplication.restoreOverrideCursor()
+            # Conflitos de integração (2026-12-11): o painel de conflitos abriu à direita
+            # do mapa e é dele o "Finalizar" que conclui; esta tela fecha sem finalizar.
+            if getattr(e, 'painelDeConflitos', False):
+                self.updateEndButton()
+                self.showInfoMessageBox('Aviso', str(e))
+                self.reject()
+                return
             # O botão volta habilitado, com o nome digitado: o operador tenta de
             # novo sem redigitar (antes ficava desabilitado até redigitar).
             self.updateEndButton()

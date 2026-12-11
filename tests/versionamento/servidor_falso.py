@@ -7,7 +7,9 @@ e o lado renumerado em `renumbered.side`, como o `both_renumbers` do item, pela
 capacidade `resolve_both_side`; as identidades de `ambas_fora` respondem 409
 `selection`, as duas inclusões fora da seleção do destino) e recusa as identidades de `recusar_resolve`; `GET .../decisions`; as rotas do
 SAP `atividade/:id/previa_conflitos`, `divergencia`, `sessao/decisoes`,
-`sessao/cursor`, `sessao/itens/:classe/:dsg_id/revisao` e `lote/:id/presenca`
+`sessao/cursor`, `sessao/itens/:classe/:dsg_id/revisao`, `lote/:id/presenca` e
+`divergencia/feicoes` (o que mudou no lote ao redor, contrato da obra da tela de
+conflito de 2026-12-11: `mudou_ao_redor` é a resposta, ou 404/409/503)
 (rota ausente: 404, como o servidor anterior); e o recibo do salvamento
 `GET /repos/{repo}/saves/{request_id}` com a capability `save_receipt_read`.
 
@@ -251,6 +253,10 @@ class Estado:
         # None tira a chave do pacote.
         self.lote_id=12
         self.divergencias_pedidas=0; self.previas_pedidas=0; self.itens_sap=0
+        # "Mudou no lote ao redor" (`GET .../atividade/:id/divergencia/feicoes`): a resposta
+        # (`dados`), ou o status de erro (404 sem clone vivo, 409 clone sem pai, 503 serviço
+        # fora); None responde 404 de rota ausente. Cada pedido fica com a consulta.
+        self.mudou_ao_redor=None; self.feicoes_pedidas=[]
         # Recibo do salvamento (`GET /repos/{repo}/saves/{request_id}`, capability
         # `save_receipt_read`): `com_recibo` declara a capability; `so_recibo` faz a
         # lista de salvamentos e a leitura por identidade falharem (503): com a geração
@@ -565,6 +571,15 @@ class Handler(BaseHTTPRequestHandler):
         if rest==['previa_conflitos'] and method=='GET':
             estado.previas_pedidas+=1
             return envelope(estado.previa) if estado.previa else ausente()
+        if rest==['divergencia','feicoes'] and method=='GET':
+            from urllib.parse import parse_qs,urlsplit
+            estado.feicoes_pedidas.append({k:v[-1] for k,v in parse_qs(urlsplit(self.path).query).items()})
+            resposta=estado.mudou_ao_redor
+            if isinstance(resposta,int):
+                textos={404:'A atividade não tem clone vivo.',409:'O clone da atividade não tem pai.',
+                        503:'Serviço de versionamento indisponível.'}
+                return self._send(resposta,{'version':'3.58.0','success':False,'message':textos.get(resposta,'Falha.')}) or True
+            return envelope(resposta) if resposta is not None else ausente()
         if rest==['divergencia'] and method=='GET':
             estado.divergencias_pedidas+=1
             if estado.divergencia==409:
