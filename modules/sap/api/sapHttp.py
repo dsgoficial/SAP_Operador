@@ -2,6 +2,7 @@ import json, requests, socket, time
 
 from SAP_Operador.modules.sap.interfaces.ISapApi import ISapApi
 from SAP_Operador.modules.versionamento import andamento
+from SAP_Operador.modules.versionamento import evolucao
 
 TIMEOUT = 60 * 3
 
@@ -14,6 +15,13 @@ TIMEOUT = 60 * 3
 # segundo não se repete: é aviso com a frase do serviço.
 OPERACAO_EM_ANDAMENTO = andamento.IN_PROGRESS
 RECUSA_VERSIONAMENTO = andamento.REFUSAL
+# O lote atrás da base na revisão do modelo (409 `modelo_atrasado` do finaliza
+# da integração, obra "o motor de versionamento versiona o modelo", fase 1): nada
+# quebrou, o gerente atualiza o modelo do lote e a integração segue; é aviso.
+MODELO_ATRASADO = evolucao.CODIGO_ATRASADO
+# A perda na subida do modelo que o operador não aceitou (o código do motor): nada
+# mudou, e o pedido se repete com o aceite; é aviso.
+PERDA_NAO_ACEITA = 'model_loss_unaccepted'
 
 
 def avisoDoVersionamento(error):
@@ -21,7 +29,8 @@ def avisoDoVersionamento(error):
     409 de andamento nem a recusa do serviço (quem chama mostra o erro); '' quando
     a espera já avisou (nada mais a mostrar); senão a frase do SAP, para uma
     caixa de AVISO, com o botão habilitado."""
-    if getattr(error, 'codigo', None) not in (OPERACAO_EM_ANDAMENTO, RECUSA_VERSIONAMENTO):
+    if getattr(error, 'codigo', None) not in (OPERACAO_EM_ANDAMENTO, RECUSA_VERSIONAMENTO, MODELO_ATRASADO,
+                                                 PERDA_NAO_ACEITA):
         return None
     if getattr(error, 'avisado', False):
         return ''
@@ -226,11 +235,17 @@ class SapHttp(ISapApi):
         message = self._serverMessage(response)
         if response.status_code == 404 and not message:
             raise SapHttpError('Servidor não encontrado!', 404)
+        codigo = self._serverCode(response)
+        dados = (andamento.body_of(response) or {}).get('dados')
+        # As recusas do modelo versionado (do SAP e, no 409 `recusa_versionamento`,
+        # do serviço em `dados.codigo_servico`) em frase de gente com o que fazer
+        # (`evolucao.RECUSAS`); as demais vão como o servidor disse.
+        message = evolucao.traduzir(codigo, message, dados if isinstance(dados, dict) else None)
         raise SapHttpError(
             message or 'Erro {0} no servidor SAP.'.format(response.status_code),
             response.status_code,
-            self._serverCode(response),
-            dados=(andamento.body_of(response) or {}).get('dados')
+            codigo,
+            dados=dados
         )
 
     def httpPutJson(self, url, postData):

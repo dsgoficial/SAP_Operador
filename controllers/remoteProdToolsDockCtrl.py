@@ -367,6 +367,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         # "Composto automaticamente" (2026-12-11): o que o serviço compôs sem conflito no
         # finaliza, quando o SAP mandou; sem, nada a mais, como antes.
         self.sap.showFinishComposed()
+        # A subida do modelo do clone antes de integrar (fase 1 da evolução do modelo),
+        # quando houve e a janela das composições não a disse.
+        self.sap.showFinishModel(self.productionTools)
 
     def setScaleVariables(self):
         # O SAP 3.0 manda denominador_escala null quando as folhas da unidade de

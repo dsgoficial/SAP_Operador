@@ -300,6 +300,60 @@ class Estado:
         # por (classe, geocódigo) e `qualidade_ausente` (True responde 404 de rota, como
         # o SAP anterior à 3.62.0).
         self.gestos=[]; self.estados_qualidade={}; self.qualidade_ausente=False; self.reclassificacoes=[]
+        # A revisão do modelo (obra "o motor de versionamento versiona o modelo", fase 1,
+        # contrato da obra, seções 5.4 e 6.3): a do clone da atividade, a do lote e a da
+        # base. `modelo_servidor` False é o serviço e o SAP anteriores (sem as chaves no
+        # `status` e no `model`, e 404 na rota da base). O `atualizar` e o `finaliza` sobem
+        # o clone atrasado à revisão do lote antes do pull e da integração (resposta P1) e
+        # dizem de qual para qual em `dados.modelo`; com `perdas_modelo` (lista de perdas),
+        # respondem 409 `modelo_com_perda` até o pedido trazer `aceitar_perda` (cada aceite
+        # fica em `aceites`). Na integração (`papel` 'integracao') o `finaliza` com o lote
+        # atrás da base recusa 409 `modelo_atrasado`. `recusa_modelo` força a recusa do
+        # serviço no `atualizar` (409 `recusa_versionamento` com `dados.codigo_servico`).
+        self.modelo_servidor=True; self.rev_clone=1; self.rev_lote=1; self.rev_base=1
+        self.rotulos={1:'EDGV Topo 2.0 0.20.0',2:'EDGV Topo 2.0 0.21.0',3:'EDGV Topo 2.0 0.22.0'}
+        self.mudancas_modelo=[{'kind':'value_added','class':'cobter_massa_dagua_a','field':'tipo_massa_dagua','destructive':False,'step':None},
+                              {'kind':'value_added','class':'cobter_massa_dagua_a','field':'tipo_massa_dagua','destructive':False,'step':None},
+                              {'kind':'label_changed','class':'cobter_massa_dagua_a','field':'tipo_massa_dagua','destructive':False,'step':None}]
+        self.perdas_modelo=None; self.aceites=[]; self.recusa_modelo=None; self.dado_producao_id=4
+
+    # A revisão do modelo (fase 1 da evolução do modelo) ------------------------------
+
+    def subir_modelo(self,body,origem):
+        """A subida do clone atrasado à revisão do lote: (status, corpo) da recusa, ou (None,
+        `dados.modelo` ou None). Na integração o lote nunca sobe sozinho (decisão 3 do chefe):
+        com o lote atrás da base, 409 `modelo_atrasado`."""
+        if not self.modelo_servidor: return None,None
+        integracao=getattr(self,'papel',None)=='integracao'
+        de,para=(self.rev_lote,self.rev_base) if integracao else (self.rev_clone,self.rev_lote)
+        if para<=de: return None,None
+        if integracao:
+            return 409,{'version':'3.63.0','success':False,'codigo':'modelo_atrasado',
+                        'message':'O lote está em r'+str(de)+' e a base em r'+str(para)+': o gerente atualiza o modelo do lote.',
+                        'dados':{'modelo_rev':de,'pai_modelo_rev':para}}
+        aceite=(body or {}).get('aceitar_perda')
+        if self.perdas_modelo and not aceite:
+            # Como `modelo.recusaComPerda` do SAP 3.63.0: a contagem por classe
+            # (`[{classe, total}]`), porque o relatório recusado não traz as linhas.
+            por_classe={}
+            for perda in self.perdas_modelo: por_classe[perda['class']]=por_classe.get(perda['class'],0)+1
+            return 409,{'version':'3.63.0','success':False,'codigo':'modelo_com_perda',
+                        'message':'A atualização do modelo perde valores de edição não integrada.',
+                        'dados':{'atualizacao_id':77,'perdas':[{'classe':c,'total':n} for c,n in sorted(por_classe.items())],
+                                 'total':len(self.perdas_modelo)}}
+        if aceite: self.aceites.append({'origem':origem,'aceitar_perda':copy.deepcopy(aceite)})
+        relatorio={'from_rev':de,'to_rev':para,'phase':1,'dry_run':False,'changes':copy.deepcopy(self.mudancas_modelo),
+                   'losses':{'total':len(self.perdas_modelo or []),'unintegrated':len(self.perdas_modelo or []),'by_class':{}},
+                   'accepted_loss':aceite,'warnings':[]}
+        self.rev_clone=para
+        return None,{'de':de,'para':para,'rotulo':self.rotulos.get(para),'relatorio':relatorio}
+
+    def modelo_base(self):
+        return {'base':{'repositorio_id':9,'repo_id':'base-falsa','modelo_rev':self.rev_base,'rotulo':self.rotulos.get(self.rev_base),
+                        'digest':'e'*64},
+                'revisoes':[{'model_rev':n,'label':self.rotulos.get(n),'digest':str(n)*64,'parent_digest':None}
+                            for n in range(1,max(self.rev_base,self.rev_lote,self.rev_clone)+1)],
+                'publicacoes':[],'criador':{'rotulo':self.rotulos.get(self.rev_base),'roteiro_arquivo':None,'roteiro_sha256':None}}
 
     # Qualidade (SAP 3.62.0) -------------------------------------------------------
 
@@ -423,6 +477,7 @@ class Estado:
             # SAP 3.0 faz na atividade de etapa 6 (`completarPacote`).
             dados['versionamento']={'repo_id':self.atividade,'servico':SERVICE,'papel':getattr(self,'papel',None) or 'atividade',
                                     'datasets':[{'schema':'edgv','nome':n,'dataset':n} for n in self.specs]}
+            if self.dado_producao_id is not None: dados['versionamento']['dado_producao_id']=self.dado_producao_id
         else:
             # Tipo 2 de um servidor antigo: banco de produção fictício (domínio
             # reservado .invalid) e a credencial efêmera.
@@ -634,6 +689,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200,{'version':'3.32.0','success':True,'message':'ok','dados':estado.pacote()})
             if path=='/api/distribuicao/finaliza':
                 estado.finalizacoes.append(body)
+                modelo=None
+                if estado.modo=='versionado':
+                    status,modelo=estado.subir_modelo(body,'finalizar')
+                    if status: return self._send(status,modelo)
                 pending=[i for i in estado.items if i['status']=='conflict']
                 if estado.modo=='versionado' and pending:
                     return self._send(409,{'version':'3.32.0','success':False,'message':'A integração da atividade tem conflitos.',
@@ -646,11 +705,24 @@ class Handler(BaseHTTPRequestHandler):
                     colhida={'compostas':copy.deepcopy(estado.compostas),'compostas_truncado':False,
                              'contagens':copy.deepcopy(estado.contagens)}
                     integracao={'repositorio_id':estado.atividade,'ja_integrado':False,**copy.deepcopy(colhida)}
+                    if modelo: integracao['modelo']=modelo
                     return self._send(200,{'version':'3.59.0','success':True,'message':'Atividade finalizada com sucesso.',
                                            'dados':{'versionamento':integracao,**colhida}})
+                if modelo:
+                    return self._send(200,{'version':'3.63.0','success':True,'message':'Atividade finalizada com sucesso.',
+                                           'dados':{'versionamento':{'repositorio_id':estado.atividade,'modelo':modelo}}})
                 return self._send(200,{'version':'3.32.0','success':True,'message':'Atividade finalizada com sucesso.'})
             if path.startswith('/api/versionamento/atividade/') and path.endswith('/atualizar') and method=='POST':
                 estado.atualizacoes.append(path)
+                if estado.recusa_modelo:
+                    return self._send(409,{'version':'3.63.0','success':False,'codigo':'recusa_versionamento',
+                                           'message':'O serviço de versionamento recusou a tarefa.',
+                                           # O detalhe na forma do motor (`result` da tarefa, Desvios da MOTOR).
+                                           'dados':{'codigo_servico':estado.recusa_modelo,
+                                                    'sessions':[{'id':'s-9','mode':'pull','source_id':estado.lote,
+                                                                 'target_id':estado.atividade}]}})
+                status,modelo=estado.subir_modelo(body,'atualizar')
+                if status: return self._send(status,modelo)
                 pending=[i for i in estado.items if i['status']=='conflict']
                 if pending and estado.sessao_repo==estado.atividade:
                     estado.sessao_guardada={'sessao_id':estado.sessao,'repo_id':estado.atividade}
@@ -661,6 +733,7 @@ class Handler(BaseHTTPRequestHandler):
                 if estado.pull_mudancas: estado.generation+=1
                 estado.pull_mudancas={}; estado.sessao_guardada=None
                 dados={'repo_id':estado.atividade,'sessao_id':estado.sessao}
+                if modelo: dados['modelo']=modelo
                 if estado.compostas is not None:
                     dados.update(compostas=copy.deepcopy(estado.compostas),compostas_truncado=False,
                                  contagens=copy.deepcopy(estado.contagens))
@@ -672,6 +745,10 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/versionamento/atividade/') or path.startswith('/api/versionamento/lote/'):
                 found=self._conflitos_sap(method,path,body)
                 if found is not None: return found
+            if path.startswith('/api/versionamento/modelo/base/') and method=='GET':
+                if not estado.modelo_servidor:
+                    return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
+                return self._send(200,{'version':'3.63.0','success':True,'message':'ok','dados':estado.modelo_base()})
             if path.startswith('/api/qualidade/'):
                 return self._qualidade(method,path,body)
             if path.startswith('/api/microcontrole/'):
@@ -788,11 +865,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200,{'repo_id':repo,'generation':estado.generation,'request_id':request_id,'revision':'r1',
                                    'actor':str(uuid.UUID(int=1)),'at':estado.recibo_em,'message':None})
         if key==('GET','datasets'): return self._send(200,{'datasets':list(estado.specs.values())})
+        revisao={}
+        if estado.modelo_servidor:
+            # Na integração o repositório do pacote é o lote, e o pai dele é a base.
+            rev,pai=((estado.rev_lote,estado.rev_base) if getattr(estado,'papel',None)=='integracao' else
+                     (estado.rev_clone,estado.rev_lote))
+            revisao={'model_rev':rev,'model_label':estado.rotulos.get(rev),'model_digest':str(rev)*64,
+                     'parent_model_rev':pai,'model_behind':rev<pai}
         if key==('GET','model'):
-            if q.get('known')=='d'*64: return self._send(200,{'model':{'digest':'d'*64,'unchanged':True},'required':{}})
-            return self._send(200,{'model':estado.model(),'required':{}})
+            extra={'model_rev':revisao['model_rev'],'label':revisao['model_label'],'behind':revisao['model_behind']} if revisao else {}
+            if q.get('known')=='d'*64: return self._send(200,dict({'model':{'digest':'d'*64,'unchanged':True},'required':{}},**extra))
+            return self._send(200,dict({'model':estado.model(),'required':{}},**extra))
         if key==('GET','status'):
-            return self._send(200,{'repo_id':repo,'generation':estado.generation,'parent_id':estado.lote,'closed':None})
+            return self._send(200,dict({'repo_id':repo,'generation':estado.generation,'parent_id':estado.lote,'closed':None},**revisao))
         if key==('GET','extent'):
             rows=list(estado.features[q['dataset']].values())
             boxes=[_bounds(f['geometry']) for f in rows if f.get('geometry')]

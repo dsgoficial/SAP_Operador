@@ -54,7 +54,11 @@ Cenários:
   geometria inválida, o lado do operador no pull e no merge, a prévia no mapa
   em EPSG:31982 e o tamanho que cabe na tela), "Atualizar com o lote" (recusa
   com buffer não salvo, 409 que abre os conflitos, sucesso que relê a camada) e
-  "Conflitos pendentes" (pela rota do SAP e, sem ela, pelo clone).
+  "Conflitos pendentes" (pela rota do SAP e, sem ela, pelo clone). A revisão do
+  modelo (4.10.0): o painel mostra a do clone, a do lote e a da base, com o selo
+  ATRASADO só no clone atrás do lote; o Atualizar sobe o clone e diz de qual
+  revisão para qual; o 409 `modelo_com_perda` pede o aceite com motivo e repete
+  o pedido com `aceitar_perda`.
 - `salvamento` (4.5.0): edição sobre geração vencida (a tela de sobreposição
   lista o campo que o serviço também mudou), o salvamento sem resposta
   (registro no perfil que sobrevive ao fechamento, aviso ao reabrir se chegou
@@ -1329,9 +1333,31 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
 
     # Atualizar com o lote ---------------------------------------------------------------
     ctrl.qgis.getMainWindow=lambda:None
+    # A revisão do modelo (4.10.0): o lote e a base em r2, o clone em r1.
+    estado.rev_lote=2; estado.rev_base=2
     panel=ctrl.showVersioningPanel()
     check('painel do controlador com "Atualizar com o lote" e "Conflitos pendentes"',
           not panel.pull.isHidden() and not panel.conflictsButton.isHidden(),(panel.pull.isHidden(),panel.conflictsButton.isHidden()))
+    modelo=panel.findChild(QtWidgets.QLabel,'versioningModel')
+    linhas=modelo.text().split('\n') if modelo else []
+    check('modelo no painel: clone r1 ATRASADO com o que fazer, lote e base em r2 sem selo',
+          modelo is not None and not modelo.isHidden() and len(linhas)>=3 and
+          linhas[0].startswith('Modelo do clone da atividade: r1, EDGV Topo 2.0 0.20.0') and 'ATRASADO: o lote está em r2' in linhas[0] and
+          'O Atualizar traz o modelo novo' in linhas[0] and
+          linhas[1]=='Modelo do lote: r2, EDGV Topo 2.0 0.21.0' and linhas[2]=='Modelo da base: r2, EDGV Topo 2.0 0.21.0',linhas)
+    alertaAtras=(modelo.property('atrasado'),modelo.styleSheet())
+    # P7 (chefe, 2026-12-12): o atraso é só do lote. Clone e lote em r1, base em r2: a atividade
+    # está em dia, com a nota discreta e sem a cor de alerta; o selo fica na linha do lote.
+    estado.rev_lote=1; estado.rev_base=2
+    panel.refresh_model()
+    linhas=modelo.text().split('\n')
+    check('P7: em dia com o lote, lote atrás da base: nota sem selo na atividade, selo no lote, e o alerta da tela apagado',
+          alertaAtras[0] is True and '#a23434' in alertaAtras[1] and
+          linhas[0]=='Modelo do clone da atividade: r1, EDGV Topo 2.0 0.20.0 · em dia com o lote; o lote está atrás da base; o gerente atualiza o lote.' and
+          'ATRASADO: a base está em r2' in linhas[1] and modelo.property('atrasado') is False and '#a23434' not in modelo.styleSheet(),
+          (alertaAtras,linhas,modelo.property('atrasado'),modelo.styleSheet()))
+    estado.rev_lote=2; estado.rev_base=2
+    panel.refresh_model()
     estado.items=[]
     target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f3)
     cobter.startEditing(); cobter.changeAttributeValue(target.id(),cobter.fields().indexFromName('nome'),'não salvo')
@@ -1349,6 +1375,50 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
     check('atualizar sem conflito: rota do SAP chamada e a camada relida',
           len(estado.atualizacoes)==asked+1 and estado.atualizacoes[-1]=='/api/versionamento/atividade/101/atualizar' and
           'Lago C do lote' in names and 'atualizado' in panel.notice.text(),(estado.atualizacoes[asked:],names,panel.notice.text()))
+    check('atualizar sobe o modelo do clone e diz de qual revisão para qual, com o resumo; o selo some',
+          estado.rev_clone==2 and 'O modelo do clone da atividade subiu de r1 para r2 (EDGV Topo 2.0 0.21.0): '
+          '2 valores novos de domínio e 1 rótulo de valor trocado.' in panel.notice.text() and
+          panel.notice.text().count('subiu de r1 para r2')==1 and 'ATRASADO' not in modelo.text() and
+          modelo.text().startswith('Modelo do clone da atividade: r2, EDGV Topo 2.0 0.21.0'),(panel.notice.text(),modelo.text()))
+    # A perda na subida (409 `modelo_com_perda`): não aceita, nada muda; aceita com motivo, repete com `aceitar_perda`.
+    estado.rev_lote=3; estado.perdas_modelo=[{'class':'cobter_massa_dagua_a','dsg_id':estado.f1,'step':0,'field':'tipo_massa_dagua',
+                                              'before':'1','after':None,'unintegrated':True}]
+    vistos=[]
+    painel.set_loss_decider(lambda dados,acao:(vistos.append((dados,acao)),None)[1])
+    try:
+        asked=len(estado.atualizacoes)
+        panel.pull.click()
+        recusada=panel.notice.text()
+        check('perda não aceita: nada muda, o aviso diz como seguir e o pedido não se repete',
+              len(estado.atualizacoes)==asked+1 and estado.rev_clone==2 and not estado.aceites and
+              recusada.startswith('Perda não aceita') and len(vistos)==1 and vistos[0][1]=='Atualizar' and
+              vistos[0][0].get('total')==1,(recusada,estado.atualizacoes[asked:],vistos))
+        painel.set_loss_decider(lambda dados,acao:'  valor retirado pela EDGV nova  ')
+        asked=len(estado.atualizacoes)
+        panel.pull.click()
+        check('perda aceita: o pedido se repete com aceitar_perda e o motivo aparado, e o clone sobe',
+              len(estado.atualizacoes)==asked+2 and estado.rev_clone==3 and
+              estado.aceites==[{'origem':'atualizar','aceitar_perda':{'motivo':'valor retirado pela EDGV nova'}}] and
+              'subiu de r2 para r3' in panel.notice.text() and '1 valor perdido ficou no recibo' in panel.notice.text(),
+              (estado.aceites,panel.notice.text()))
+        dialogo=painel.LossDialog(None,{'atualizacao_id':77,'perdas':estado.perdas_modelo,'total':1})
+        dialogo.reason.setPlainText(' curto ')
+        dialogo.accept()
+        check('diálogo da perda: lista a perda e recusa motivo curto sem fechar',
+              dialogo.table.rowCount()==1 and dialogo.table.item(0,2).text()=='tipo_massa_dagua' and
+              dialogo.table.item(0,5).text()=='não integrada' and not dialogo.problem.isHidden() and
+              dialogo.result()!=QtWidgets.QDialog.DialogCode.Accepted,dialogo.problem.text())
+        dialogo.close()
+        # Os dados que o 409 trouxe, na forma do SAP 3.63.0 (`modelo.recusaComPerda`: a contagem por classe).
+        porClasse=painel.LossDialog(None,vistos[0][0])
+        check('diálogo da perda com os dados do 409 do SAP: a classe e a contagem, sem "mostra N de M"',
+              porClasse.table.rowCount()==1 and porClasse.table.item(0,0).text()=='cobter_massa_dagua_a' and
+              porClasse.table.item(0,5).text()=='1 valor perdido na classe' and
+              'por classe' in porClasse.findChild(QtWidgets.QLabel,'modelLossHeader').text(),
+              (vistos[0][0],[porClasse.table.item(0,c).text() for c in range(6)]))
+        porClasse.close()
+    finally:
+        painel.set_loss_decider(None); estado.perdas_modelo=None
 
     # 409 do pull: abre a tela de conflitos (sessão no clone); resolvida, atualiza de novo.
     estado.items=[item_campo_a_campo(estado,servidor_falso)]; estado.sessao_repo=estado.atividade

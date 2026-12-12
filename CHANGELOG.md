@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 4.10.0
+
+Requer o SAP 3.63.0 (a revisão do modelo no `status` e no `model` do serviço, a rota `GET /versionamento/modelo/base/:dado_producao_id` e o `aceitar_perda` no `atualizar` e no `finaliza`; obra "o motor de versionamento versiona o modelo", fase 1, decisão do chefe da DGEO de 2026-12-12). Contra um SAP anterior, as revisões aparecem como "não informada", com o aviso de que o SAP é anterior à 3.63.0, e o resto segue como na 4.9.0.
+
+Novas funcionalidades:
+- O painel do versionamento mostra, sempre, a revisão do modelo do clone da atividade, a do lote e a da base ("r2, EDGV Topo 2.0 0.21.0"), também no modo só para ver. O repositório atrás do pai leva o selo ATRASADO e a frase do que fazer: a atividade, "o Atualizar traz o modelo novo, e o Finalizar o traz sozinho antes de integrar"; o lote, "quem sobe o lote é o gerente". O atraso é só do lote (chefe, 2026-12-12): a atividade na revisão do lote dela está em dia, mesmo com o lote atrás da base, e leva só a nota "em dia com o lote; o lote está atrás da base; o gerente atualiza o lote", sem selo e sem a cor de alerta, que fica para o clone atrás do próprio pai. Na integração do lote, as linhas são a do lote e a da base, e o Finalizar recusa até o gerente atualizar o lote.
+- O "Atualizar com o lote" sobe o modelo do clone sozinho, e o "Finalizar" o força antes de integrar. Cada um diz de qual revisão para qual, com o resumo das mudanças por tipo ("2 valores novos de domínio e 1 rótulo de valor trocado"), quando o SAP o manda em `dados.modelo`; sem ele, o painel diz a subida pelas revisões que leu antes e depois.
+- O diálogo da perda na subida do modelo (409 `modelo_com_perda`): a lista dos valores que se perdem (classe, feição, campo, antes, depois, se a edição era não integrada; com o SAP 3.63.0, que manda só a contagem por classe, uma linha por classe com a quantidade) e o motivo do aceite, com pelo menos 10 caracteres; aceito, o pedido se repete com `aceitar_perda`; recusado, nada muda e o aviso diz como seguir. Na fase 1 do motor nenhuma revisão perde valor, e o diálogo fica pronto para as fases seguintes.
+- Modo campo: o quadro "Modelo" do painel local diz em que revisão do modelo o arquivo saiu (a última linha de `dsg_model_revisions`; sem a tabela, r1 implícita) e avisa que, se o lote subir com o arquivo fora, o clone do servidor fica nessa revisão até a devolução e sobe na finalização.
+
+Mudanças de comportamento:
+- As recusas do modelo versionado saem em frase de gente, com o que fazer e o código entre colchetes: as do motor (`model_behind`, `model_ahead`, `model_chain_diverged`, `script_*`, `label_reused`, `phase_unsupported`, `model_loss_unaccepted`, `open_session`, `field_out`, `srid_change_refused`, `rules_out_of_model`), também dentro do 409 `recusa_versionamento` (`dados.codigo_servico`), e as do SAP (`modelo_atrasado`, `modelo_com_perda`, `modelo_divergente`). O `modelo_atrasado` e a perda não aceita são aviso, não erro.
+- O cache dos modelos (`model.Models`) lembra o digest e a revisão por repositório: o clone atrás do pai não usa mais o documento do pai.
+
 ## 4.9.0
 
 Requer o SAP 3.62.0 (rotas `/api/qualidade` e `lineage/reclassify` no repasse). Contra um SAP anterior, a consulta da feição e os gestos respondem 404 e a mudança de classe é recusada pelo repasse; o resto segue como na 4.8.0.

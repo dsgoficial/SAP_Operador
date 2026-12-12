@@ -3,8 +3,9 @@ from SAP_Operador.modules.sap.factories.sapApiHttpSingleton import SapApiHttpSin
 from SAP_Operador.modules.sap.factories.dataModelFactory import DataModelFactory
 from SAP_Operador.modules.sap.factories.guiFactory import GUIFactory
 from SAP_Operador.modules.utils.factories.utilsFactory import UtilsFactory
-from SAP_Operador.modules.sap.api.sapHttp import VersioningConflict, avisoDoVersionamento
+from SAP_Operador.modules.sap.api.sapHttp import SapHttpError, VersioningConflict, avisoDoVersionamento
 from SAP_Operador.modules.versionamento import andamento
+from SAP_Operador.modules.versionamento import evolucao
 from qgis.PyQt import QtCore, uic, QtWidgets
 
 # O 409 com sessão no finaliza e no atualizar, com o painel de conflitos aberto (2026-12-11).
@@ -43,6 +44,10 @@ class RemoteSapCtrl(SapCtrl):
         self.lastFinish = None
         self.acceptedMerged = None
         self.composedDialog = None
+        # A subida do modelo do clone no último finaliza concluído (obra "o motor de
+        # versionamento versiona o modelo", fase 1: o Finalizar força a revisão antes de
+        # integrar), para dizer ao operador de qual revisão para qual.
+        self.lastFinishModel = None
 
     def setupActivityDataModel(self, data):
         # O login e a senha do SAP não entram mais no pacote: serviam de
@@ -205,6 +210,14 @@ class RemoteSapCtrl(SapCtrl):
         # de novo (`finishAfterConflicts`). Fechar o painel mantém a atividade em execução.
         try:
             return self._postFinish(data)
+        except SapHttpError as error:
+            # A subida do modelo antes de integrar perderia valor de edição não integrada
+            # (409 `modelo_com_perda`, resposta P2 do chefe): o operador lê a lista e aceita
+            # com motivo, e o finaliza se repete com `aceitar_perda`; sem aceite, nada muda.
+            if error.codigo != evolucao.CODIGO_PERDA:
+                raise
+            motivo = self.askLossAcceptance(error, 'Finalizar', data.get('aceitar_perda'))
+            return self.endActivity(evolucao.com_aceite(data, motivo))
         except VersioningConflict as conflict:
             opened = self.resolveVersioningConflict(
                 conflict.answer, action='Finalizar', onAccepted=lambda: self.finishAfterConflicts(data)
@@ -239,9 +252,26 @@ class RemoteSapCtrl(SapCtrl):
         if callable(self.afterEndActivity):
             self.afterEndActivity(message)
             self.showFinishComposed(parent)
+            self.showFinishModel(parent)
         elif not self.showFinishComposed(parent):
+            # A mensagem já traz a subida do modelo (`_postFinish`).
+            self.lastFinishModel = None
             self.showInfoMessageBox(parent, 'Aviso', message or 'Atividade finalizada.')
         return message
+
+    def askLossAcceptance(self, error, action, already=None):
+        """O motivo do aceite da perda do 409 `modelo_com_perda` (o diálogo com a lista), ou
+        a recusa `model_loss_unaccepted` (aviso: nada mudou) quando o operador não aceita ou
+        quando o SAP recusa de novo um pedido que já levava o aceite."""
+        from SAP_Operador.modules.versionamento.painel import ask_loss_acceptance
+        if already:
+            raise SapHttpError(str(error), getattr(error, 'status', 409), 'model_loss_unaccepted',
+                               dados=getattr(error, 'dados', None))
+        motivo = ask_loss_acceptance(self.qgis.getMainWindow(), getattr(error, 'dados', None), action)
+        if not motivo:
+            raise SapHttpError(evolucao.PERDA_NAO_ACEITA, 409, 'model_loss_unaccepted')
+        evolucao.corpo_aceite(motivo)
+        return motivo
 
     def _postFinish(self, data):
         """O `POST /distribuicao/finaliza` como o `sapApi.endActivity`, guardando o `dados` da
@@ -254,15 +284,22 @@ class RemoteSapCtrl(SapCtrl):
         )
         body = response.json() or {}
         self.lastFinish = None
+        # O Finalizar força a revisão do modelo do clone antes de integrar (resposta P1):
+        # o SAP diz de qual para qual em `dados.modelo` (ou `dados.versionamento.modelo`).
+        self.lastFinishModel = evolucao.frase_da_resposta(
+            body.get('dados'), quem='clone da atividade', quando='antes de integrar') or None
+        message = body['message']
+        if self.lastFinishModel:
+            message = '{0} {1}'.format(message, self.lastFinishModel) if message else self.lastFinishModel
         try:
             self.lastFinish = self.composedResult(body, origin='Finalizar', attach=True)
             if self.lastFinish:
-                self.lastFinish['mensagem'] = body.get('message')
+                self.lastFinish['mensagem'] = message
         except Exception as error:
             from qgis.core import QgsMessageLog, Qgis
             QgsMessageLog.logMessage('Composições do finaliza não lidas ({0}).'.format(error),
                                      'SAP Versionamento', Qgis.MessageLevel.Warning)
-        return body['message']
+        return message
 
     # A janela "Composto automaticamente" (lacuna 1 da obra de acompanhamento, 2026-12-11) ----
 
@@ -333,7 +370,21 @@ class RemoteSapCtrl(SapCtrl):
         self.lastFinish = None
         if not result:
             return None
-        return self.showComposed(result, result.get('mensagem') or 'Atividade finalizada.', parent)
+        dialog = self.showComposed(result, result.get('mensagem') or 'Atividade finalizada.', parent)
+        if dialog is not None:
+            # A janela já diz a subida do modelo (a mensagem a traz).
+            self.lastFinishModel = None
+        return dialog
+
+    def showFinishModel(self, parent=None):
+        """Depois do finaliza concluído: a subida do modelo do clone antes de integrar, quando
+        houve e nenhuma janela a disse. Devolve a frase mostrada, ou None."""
+        phrase = getattr(self, 'lastFinishModel', None)
+        self.lastFinishModel = None
+        if not phrase:
+            return None
+        self.showInfoMessageBox(parent, 'Modelo atualizado', phrase)
+        return phrase
 
     def _versioningClient(self):
         """(cliente do repasse, seção `versionamento` do pacote) da atividade aberta."""
@@ -406,7 +457,7 @@ class RemoteSapCtrl(SapCtrl):
             client, versioning, repo, payload, parent, action or retryLabel or 'Finalizar', onAccepted, onRejected
         )
 
-    def updateVersionedActivity(self, parent=None, onSettled=None):
+    def updateVersionedActivity(self, parent=None, onSettled=None, aceitarPerda=None):
         """"Atualizar com o lote" ("Atualizar com a base" na integração do lote, decisão do
         chefe da DGEO de 2026-12-07): o pull do lote (ou da base, na integração) no clone
         da atividade (ou no lote), pela rota do SAP (`POST /api/versionamento/atividade/:id/atualizar`).
@@ -417,12 +468,16 @@ class RemoteSapCtrl(SapCtrl):
         espera sozinha, com a barra de progresso; chega aqui quando o operador para de
         esperar (`avisado`: a barra já avisou) ou quando a operação em andamento é a
         finalização da atividade. Ele e a recusa do serviço (`recusa_versionamento`) são
-        aviso: a frase do SAP, com `erro` False e `aviso` True. Devolve {'atualizado',
-        'mensagem', 'erro', 'aviso', 'avisado'}."""
+        aviso: a frase do SAP, com `erro` False e `aviso` True. O Atualizar também sobe a
+        revisão do modelo do clone (obra "o motor de versionamento versiona o modelo", fase 1,
+        resposta P1): a frase de qual revisão para qual vai em `modeloFrase`; o 409
+        `modelo_com_perda` abre o diálogo da perda e, aceita com motivo, repete o pedido com
+        `aceitar_perda` (`aceitarPerda`). Devolve {'atualizado', 'mensagem', 'erro', 'aviso',
+        'avisado', 'modeloFrase'}."""
         url = '{0}/versionamento/atividade/{1}/atualizar'.format(self.sapApi.getServer(), self.activityDataModel.getId())
         while True:
             try:
-                response = self.sapApi.httpPostJson(url=url, postData={})
+                response = self.sapApi.httpPostJson(url=url, postData=evolucao.com_aceite({}, aceitarPerda))
             except VersioningConflict as conflict:
                 pending = {
                     'atualizado': False, 'erro': True,
@@ -441,6 +496,12 @@ class RemoteSapCtrl(SapCtrl):
                     'mensagem': CONFLICTS_IN_PANEL_UPDATE.format(andamento.pull_button_text(self.activityDataModel.getVersioning()))
                 }
             except Exception as error:
+                if getattr(error, 'codigo', None) == evolucao.CODIGO_PERDA:
+                    try:
+                        motivo = self.askLossAcceptance(error, 'Atualizar', aceitarPerda)
+                    except Exception as refusal:
+                        return {'atualizado': False, 'erro': False, 'aviso': True, 'mensagem': str(refusal)}
+                    return self.updateVersionedActivity(parent, onSettled, motivo)
                 if avisoDoVersionamento(error) is not None:
                     return {'atualizado': False, 'erro': False, 'aviso': True, 'mensagem': str(error),
                             'avisado': bool(getattr(error, 'avisado', False))}
@@ -452,8 +513,12 @@ class RemoteSapCtrl(SapCtrl):
             answer = {
                 'atualizado': True, 'erro': False, 'dados': dados,
                 'mensagem': ('Lote atualizado com a base; as camadas da integração foram relidas.' if self.isIntegration() else
-                             'Clone atualizado com o lote; as camadas da atividade foram relidas.')
+                             'Clone atualizado com o lote; as camadas da atividade foram relidas.'),
+                'modeloFrase': evolucao.frase_da_resposta(
+                    dados, quem='lote' if self.isIntegration() else 'clone da atividade')
             }
+            if answer['modeloFrase']:
+                answer['mensagem'] = '{0} {1}'.format(answer['mensagem'], answer['modeloFrase'])
             # "Composto automaticamente" (2026-12-11): o que o serviço compôs sem conflito,
             # do SAP (`dados.compostas`) e da sessão aceita; sem nenhuma, a mensagem de sempre.
             # `compostasMostradas` diz a quem recebe a resposta que a janela já a disse.

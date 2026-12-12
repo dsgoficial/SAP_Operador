@@ -1,6 +1,7 @@
 from SAP_Operador.factories.activityWidgetFactory import ActivityWidgetFactory
 from SAP_Operador.widgets.localController import LocalController
 from SAP_Operador.widgets.fieldGestures import FieldGestures
+from SAP_Operador.widgets.fieldModel import FieldModel
 
 class ProductionToolsDirector:
 
@@ -71,6 +72,10 @@ class ProductionToolsDirector:
             {
                 'name': 'Controle:',
                 'widget': LocalController(controller=controller)
+            },
+            {
+                'name': 'Modelo:',
+                'widget': FieldModel(controller=controller)
             },
             {
                 'name': 'Qualidade:',
