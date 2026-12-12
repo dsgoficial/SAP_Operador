@@ -594,8 +594,17 @@ def versionado(ctrl,sap,estado,layers,iface,project):
           ([b.get('reason') for b in lineageBodies],estado.linhagens_recusadas))
     target=next(f for f in cobter.getFeatures() if f['dsg_id']==estado.f2)
     cobter.selectByIds([target.id()])
-    history=panel.history(show=False)
-    check('histórico da feição',history.table.rowCount()>=2,history.table.rowCount())
+    # 4.9.0 (obra do metadado de qualidade): a "Consulta da feição" substitui o histórico e lê
+    # GET /api/qualidade/feicao do SAP; as versões são as do histórico do clone.
+    query=panel.query(show=False)
+    check('consulta da feição: versões da feição lidas do SAP',query.versions.rowCount()>=2 and
+          any(p['path']=='/api/qualidade/feicao/cobter_massa_dagua_a/'+estado.f2 for p in estado.pedidos),query.versions.rowCount())
+    panel.atividade_id=99
+    panel.gesture('duvida',motivo=' margem incerta ')
+    check('gesto "Marcar em dúvida" sobre a feição selecionada chega ao SAP com motivo e atividade',
+          estado.gestos[-1:]==[{'classe':'cobter_massa_dagua_a','geocodigo':estado.f2,'tipo':'duvida','atividade_id':99,
+                                'motivo':'margem incerta'}],estado.gestos)
+    query.close(); panel.atividade_id=None
 
     # Finalizar com 409 e resolver ------------------------------------------------------
     # Desde 2026-12-11 o painel é encaixado e não espera: o finaliza para na hora com
@@ -1032,9 +1041,11 @@ def gerente(ctrl,estado,url,project,qgisApi,iface):
           len(avisos)==2 and all('só para ver' in t for t in avisos) and not estado.finalizacoes,avisos)
     ctrl.qgis.getMainWindow=lambda:None
     panel=ctrl.showVersioningPanel()
-    history=panel.findChild(QtWidgets.QPushButton,'versioningHistory')
-    check('painel do versionamento só com o histórico',panel.somenteLeitura and panel.undoButton.isHidden() and panel.splitButton.isHidden() and
-          panel.fuseButton.isHidden() and panel.pull.isHidden() and not history.isHidden())
+    history=panel.findChild(QtWidgets.QPushButton,'versioningQuery')
+    check('painel do versionamento só com a consulta da feição',panel.somenteLeitura and panel.undoButton.isHidden() and
+          panel.splitButton.isHidden() and panel.fuseButton.isHidden() and panel.deprecateButton.isHidden() and
+          panel.reclassifyButton.isHidden() and all(b.isHidden() for b in panel.gestureButtons.values()) and
+          panel.pull.isHidden() and not history.isHidden())
     panel.guard(panel.undo)
     check('desfazer pelo painel recusado, sem pedido','só para ver' in panel.notice.text() and not escritas(),panel.notice.text())
     panel.close()

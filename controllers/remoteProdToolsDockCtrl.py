@@ -855,7 +855,10 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             pull=(lambda: self.sap.updateVersionedActivity(self.versioningPanel, onSettled=self.settleVersioningPanel)) if own else None,
             divergence=self.sap.getDivergence if own else None,
             presence=self.sap.getLotPresence if own else None,
-            changed=(lambda: self.showChangedAround()[1]) if own else None
+            changed=(lambda: self.showChangedAround()[1]) if own else None,
+            # Gestos de exceção da obra do metadado de qualidade (4.9.0): só na atividade
+            # do próprio operador, que é a que a conclusão atesta.
+            atividade_id=self.sapActivity.getId() if own else None
         )
         if own:
             self.startDivergenceWatch()

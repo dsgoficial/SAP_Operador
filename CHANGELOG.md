@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 4.9.0
+
+Requer o SAP 3.62.0 (rotas `/api/qualidade` e `lineage/reclassify` no repasse). Contra um SAP anterior, a consulta da feição e os gestos respondem 404 e a mudança de classe é recusada pelo repasse; o resto segue como na 4.8.0.
+
+Novas funcionalidades (obra do metadado de qualidade, decisão do chefe da DGEO de 2026-12-12: a qualidade sai da feição e mora no SAP):
+- "Consulta da feição" no painel do versionamento, no lugar do "Histórico da feição": a partir da feição selecionada, uma tela com abas Estado (validação, confirmação da geometria e dos atributos, acurácias, em dúvida, caduca, confiabilidade, escala máxima), Eventos (com atividade, subfase, etapa, operador e insumos), Fontes, Versões, Linhagem e Decisões, lidas de `GET /api/qualidade/feicao/:classe/:geocodigo`. Duplo clique numa antecessora ou sucessora consulta a outra feição, e "Voltar" retorna. Vale também para a camada do GeoPackage de campo e no modo só para ver. O histórico antigo parava em 100 eventos e não mostrava a atividade.
+- Gestos de exceção sobre a feição selecionada, na atividade do próprio operador: "Marcar em dúvida" (com motivo obrigatório), "Resolver dúvida" e "Vista e confirmada", por `POST /api/qualidade/gesto`, no painel e na consulta (habilitados pelo estado). A conclusão da atividade atesta a UT inteira, menos o que estiver em dúvida: não há percorrer feição a feição.
+- "Depreciar feição": a feição deixa de existir sem sucessora, com o motivo na linhagem (`lineage/deprecate`, que o serviço já tinha sem botão).
+- "Mudar de classe": a feição passa a outra classe do clone com geocódigo novo e linhagem (`lineage/reclassify`). A tela escolhe a classe de destino, traz os atributos da classe nova (os de mesmo nome preenchidos, domínios em lista) e pede o motivo. A geometria muda de tipo só de polígono ou linha para ponto e entre simples e múltipla; ponto ou linha para polígono é redesenho.
+- Redesenho no salvamento: quando a edição apaga feições e desenha outras no mesmo lugar, em qualquer camada do repositório (mesma classe ou outra, mesmo tipo geométrico ou outro), o salvamento pergunta numa tela só, par a par, se a desenhada é a mesma feição (a identidade e o histórico ficam, com a geometria nova), a mesma coisa em outra classe (reclassificação com linhagem, feita na hora) ou outra coisa (segue como está). "Mesmo lugar" é a sobreposição das pegadas alargadas em 5 m (0,2 mm em 1:25.000): IoU de pelo menos 0,5 na mesma dimensão e 80% da pegada da de menor dimensão dentro da outra entre dimensões. Sem par, nenhuma tela; cancelar não grava nada.
+- Modo campo: o quadro "Qualidade" do painel local grava os três gestos na tabela `sap_gestos` do próprio GeoPackage (contrato `sapcampo` na versão 2, fora do `gpkg_contents`), e o SAP Gerente os manda ao SAP na devolução. O arquivo da versão 1 continua lido, e a tabela nasce no primeiro gesto.
+
+Mudanças de comportamento:
+- O "Dividir feições" e o "Mesclar feições selecionadas" do QGIS ficam desligados quando a camada ativa é versionada, com a dica que aponta "Dividir feição" e "Fundir feições" do painel. O salvamento também recusa, com o motivo e sem pedido nenhum ao serviço, a feição nova que copia a identidade de outra, a DIVISÃO em qualquer número de partes (a feição que encolheu, ou foi apagada, e as novas que refazem a forma dela, como no dividir nativo e no "apagar uma e desenhar N") e a FUSÃO de qualquer número de feições (a que cresceu, ou nasceu, sobre as excluídas, como no mesclar nativo com ou sem alvo e no "apagar N e desenhar a união"). As contas somam todas as partes, e a ilha desenhada dentro de um lago redesenhado não é divisão.
+- O redesenho nunca exclui uma feição calado: duas ou mais apagadas no lugar de uma desenhada, em qualquer classe, são recusadas como fusão feita à mão; e sem tela para perguntar (o QGIS sem interface) o salvamento com par de redesenho é recusado, nunca gravado sem a escolha.
+- A consulta da feição mostra no topo os avisos do SAP (o serviço de versionamento fora do ar, por exemplo) e, na aba Estado, a confirmação mais antiga e a última confirmação, ao lado da última edição.
+- Os gestos de campo gravam o instante com o milissegundo: o SAP descarta o evento repetido no mesmo instante, e a dúvida remarcada no mesmo segundo se perdia.
+- As nove colunas de qualidade saíram da feição na EDGV: o formulário as perde sozinho, porque os campos vêm do `spec` do repositório.
+
 ## 4.8.0
 
 Novas funcionalidades:

@@ -295,6 +295,64 @@ class Estado:
         # {(classe, id): {lado: GeoJSON}}; e o tamanho de cada corpo recebido.
         self.limites={}; self.capacidades_extra=[]; self.orcamento_pagina=None
         self.falhar_leitura=set(); self.geometrias_item={}
+        # Metadado de qualidade (obra de 2026-12-12, contrato seção 6 e Desvios): os
+        # gestos recebidos (POST /api/qualidade/gesto e /gestos), o estado de qualidade
+        # por (classe, geocódigo) e `qualidade_ausente` (True responde 404 de rota, como
+        # o SAP anterior à 3.62.0).
+        self.gestos=[]; self.estados_qualidade={}; self.qualidade_ausente=False; self.reclassificacoes=[]
+
+    # Qualidade (SAP 3.62.0) -------------------------------------------------------
+
+    def conhece(self,classe,geocodigo):
+        return (geocodigo in self.features.get(classe,{}) or geocodigo in self.lineage or
+                any(e['dataset']==classe and e['feature_id']==geocodigo for e in self.history))
+
+    def estado_qualidade(self,classe,geocodigo):
+        return self.estados_qualidade.get((classe,geocodigo))
+
+    def gestuar(self,gesto):
+        """Aplica um gesto como o SAP (contrato, regra 2): dúvida marca, resolução e confirmação
+        desmarcam; devolve o item de `estados`."""
+        if gesto.get('tipo') not in ('duvida','duvida_resolvida','confirmada'):
+            return None,'tipo de gesto desconhecido: '+str(gesto.get('tipo'))
+        if gesto['tipo']=='duvida' and not str(gesto.get('motivo') or '').strip():
+            return None,'A dúvida exige o motivo.'
+        if not self.conhece(gesto.get('classe'),gesto.get('geocodigo')):
+            return None,'Feição desconhecida: '+str(gesto.get('classe'))+'/'+str(gesto.get('geocodigo'))
+        chave=(gesto['classe'],gesto['geocodigo'])
+        estado=dict(self.estados_qualidade.get(chave) or {'ativo':True,'na_base':False,'validacao':None,'confirmacao_geometria':None,
+                                                          'confirmacao_atributos':None,'em_duvida':False,'caduca_geometria':False,
+                                                          'caduca_atributos':False})
+        estado['em_duvida']=gesto['tipo']=='duvida'
+        if gesto['tipo']=='confirmada': estado['data_confirmacao']='2026-12-12'
+        self.estados_qualidade[chave]=estado
+        self.gestos.append(copy.deepcopy(gesto))
+        return {'classe':gesto['classe'],'geocodigo':gesto['geocodigo'],'estado':estado},None
+
+    def consulta(self,classe,geocodigo):
+        """`GET /api/qualidade/feicao/:classe/:geocodigo` no formato do contrato (seção 6)."""
+        tipos={'duvida':(21,'Marcada em dúvida'),'confirmada':(22,'Vista e confirmada'),'duvida_resolvida':(23,'Dúvida resolvida')}
+        eventos=[{'id':i+1,'tipo':tipos[g['tipo']][0],'tipo_nome':tipos[g['tipo']][1],'ocorrido_em':g.get('ocorrido_em') or '2026-12-12T13:00:00Z',
+                  'autor':{'login':USER,'nome':'Operador de teste'},'atividade_id':g.get('atividade_id'),'subfase':'Hidrografia',
+                  'etapa':'Execução','lote':'Lote de teste','unidade_trabalho':'UT 1','insumos':[],'detalhe':{'motivo':g.get('motivo')}}
+                 for i,g in enumerate(self.gestos) if g['classe']==classe and g['geocodigo']==geocodigo]
+        versoes=[{'seq':e['seq'],'operacao':e['operation'],'autor':e['actor'],'quando':e['occurred_at'],'atribuicao':'declared',
+                  'revisao':None,'geometria_mudou':(e.get('before') or {}).get('geometry')!=(e.get('after') or {}).get('geometry'),
+                  'atributos_mudaram':(e.get('before') or {}).get('properties')!=(e.get('after') or {}).get('properties'),
+                  'atividade_id':None,'subfase':None,'etapa':None}
+                 for e in self.history if e['dataset']==classe and e['feature_id']==geocodigo]
+        sucessoras=[]; antecessoras=[]
+        found=self.lineage.get(geocodigo)
+        if found:
+            sucessoras=[{'classe':found.get('target',classe),'geocodigo':s,'tipo':found['operation'],'motivo':found['reason'],
+                         'quando':'2026-10-13T12:00:00Z'} for s in found['successors']]
+        for original,event in self.lineage.items():
+            if geocodigo in event['successors']:
+                antecessoras.append({'classe':event.get('source',classe),'geocodigo':original,'tipo':event['operation'],
+                                     'motivo':event['reason'],'quando':'2026-10-13T12:00:00Z'})
+        return {'classe':classe,'geocodigo':geocodigo,'estado':self.estado_qualidade(classe,geocodigo),
+                'eventos':list(reversed(eventos)),'fontes':[],'versoes':list(reversed(versoes)),
+                'linhagem':{'antecessoras':antecessoras,'sucessoras':sucessoras},'decisoes':[]}
 
     def itens_da_sessao(self,q,pull,nomes=False):
         """A página de itens como o serviço (`kind` em cada conflito, `both_allowed` na inclusão
@@ -489,12 +547,39 @@ class Estado:
         # O original que não está vivo: o 409 do serviço real, com `not_alive`
         # (obra do desfazer, sync/src/lineage.rs, Error::NotAlive); com
         # `codigo_nao_viva='conflict'`, o do serviço anterior (medido no J6).
-        for old in ([body['id']] if operation=='split' else body['ids']):
+        for old in ([body['id']] if 'id' in body else body['ids']):
             if old not in self.features[dataset]:
                 return 409,{'error':'A feição '+dataset+'/'+old+' não existe viva neste repositório: só uma feição presente é dividida, fundida ou depreciada.',
                             'code':getattr(self,'codigo_nao_viva','not_alive')}
         before={}
-        if operation=='split':
+        if operation=='deprecate':
+            # lineage_ops.rs `deprecate`: a feição sai sem sucessora.
+            before[body['id']]=self.features[dataset].pop(body['id'])
+            self.lineage[body['id']]={'operation':'deprecate','successors':[],'reason':body.get('reason','')}
+            answer={'event':{'kind':'deprecate'}}
+        elif operation=='reclassify':
+            # lineage_ops.rs `reclassify` (obra da qualidade, M3): evento `other` com o motivo
+            # prefixado por `reclassify: `; a leitura o devolve com `kind` reclassify.
+            target=body.get('target_dataset')
+            if target==dataset:
+                return 409,{'error':'A reclassificação leva a feição para OUTRA classe; na mesma classe, edite a feição.'}
+            if target not in self.features:
+                return 404,{'error':'Classe de destino ausente.'}
+            if not isinstance(body.get('attributes'),dict):
+                return 409,{'error':'attributes deve ser o objeto com os campos da classe de destino.'}
+            geometry=self.features[dataset][body['id']].get('geometry')
+            if body.get('geometry'):
+                geometry=geojson_de_wkb(bytes.fromhex(body['geometry']))
+            elif self.specs[dataset].get('geometry_type')!=self.specs[target].get('geometry_type'):
+                return 409,{'error':'A geometria de '+dataset+' não cabe em '+target+' (tipo, SRID ou dimensão diferentes): envie geometry.'}
+            before[body['id']]=self.features[dataset].pop(body['id'])
+            identity=_id(); before[identity]=None
+            self.features[target][identity]={'id':identity,'properties':body['attributes'],'geometry':geometry}
+            self.lineage[body['id']]={'operation':'reclassify','successors':[identity],'reason':'reclassify: '+body['reason'],
+                                      'source':dataset,'target':target}
+            self.reclassificacoes.append(copy.deepcopy(body))
+            answer={'event_id':uuid.uuid4().hex,'deprecated':{'dataset':dataset,'id':body['id']},'successor':{'dataset':target,'id':identity}}
+        elif operation=='split':
             original=self.features[dataset].pop(body['id']); before[body['id']]=original; created=[]
             for part in body['parts']:
                 identity=_id(); created.append(identity); before[identity]=None
@@ -587,12 +672,39 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/versionamento/atividade/') or path.startswith('/api/versionamento/lote/'):
                 found=self._conflitos_sap(method,path,body)
                 if found is not None: return found
+            if path.startswith('/api/qualidade/'):
+                return self._qualidade(method,path,body)
             if path.startswith('/api/microcontrole/'):
                 estado.microcontrole.append(body)
                 return self._send(200,{'version':'3.32.0','success':True,'message':'ok'})
             if path.startswith(SERVICE+'/'):
                 return self._service(method,path[len(SERVICE):],q,body)
             return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
+
+    def _qualidade(self,method,path,body):
+        """Rotas do SAP 3.62.0 que os plugins usam (contrato da obra, seção 6, e Desvios)."""
+        from urllib.parse import unquote
+        estado=self.estado
+        envelope=lambda dados:self._send(200,{'version':'3.62.0','success':True,'message':'ok','dados':dados})
+        recusa=lambda status,texto:self._send(status,{'version':'3.62.0','success':False,'message':texto})
+        if estado.qualidade_ausente:
+            return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
+        parts=[unquote(p) for p in path.strip('/').split('/')[2:]]  # depois de api/qualidade
+        if method=='GET' and len(parts)==3 and parts[0]=='feicao':
+            if not estado.conhece(parts[1],parts[2]): return recusa(404,'Feição desconhecida.')
+            return envelope(estado.consulta(parts[1],parts[2]))
+        if method=='POST' and parts==['gesto']:
+            item,erro=estado.gestuar(body or {})
+            if erro: return recusa(400 if 'desconhecid' not in erro else 404,erro)
+            return envelope({'estados':[item]})
+        if method=='POST' and parts==['gestos']:
+            itens=[]
+            for gesto in (body or {}).get('gestos') or []:
+                item,erro=estado.gestuar(gesto)
+                if erro: return recusa(400,erro)
+                itens.append(item)
+            return envelope({'estados':itens})
+        return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
 
     def _conflitos_sap(self,method,path,body):
         """Rotas do SAP da ferramenta de conflito (contrato de 2026-12-03): True quando respondeu,
@@ -723,7 +835,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200,{'events':events,'next':None})
         if key==('GET','lineage'):
             found=estado.lineage.get(q.get('id'))
-            successors=[{'operation':found['operation'],'successors':[{'id':s,'alive':True} for s in found['successors']],
+            successors=[{'operation':found['operation'],'kind':found['operation'],
+                         'successors':[{'id':s,'alive':True} for s in found['successors']],
                          'actor':USER,'at':'2026-10-13T12:00:00Z','reason':found['reason']}] if found else []
             # `alive` e `deprecated` como o serviço real (lineage_ops.rs, Side::Both).
             alive=q.get('id') in estado.features.get(q.get('dataset'),{})
