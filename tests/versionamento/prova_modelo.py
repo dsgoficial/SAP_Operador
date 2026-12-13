@@ -57,7 +57,7 @@ PACKAGE=PLUGIN/'modules'/'versionamento'
 # Os códigos da seção 3.4 do contrato da obra (recusas do motor) e os do SAP (seção 6.3).
 CODIGOS_MOTOR=('model_behind','model_ahead','model_chain_diverged','script_missing','script_extra','script_mismatch',
                'script_invalid','label_reused','phase_unsupported','model_loss_unaccepted','open_session','field_out',
-               'srid_change_refused','rules_out_of_model')
+               'srid_change_refused','rules_out_of_model','class_unknown')
 CODIGOS_SAP=('modelo_atrasado','modelo_com_perda','modelo_divergente')
 # Os `kind` que o motor emite, lidos do CÓDIGO (não do contrato): `evolution.rs` do
 # serviço, no worktree do SAP 3.0 ao lado dos plugins (ou em SAP_MOTOR_EVOLUTION_RS).
@@ -103,7 +103,7 @@ def carregar():
     spec=importlib.util.spec_from_file_location('vm',PACKAGE/'__init__.py',submodule_search_locations=[str(PACKAGE)])
     module=importlib.util.module_from_spec(spec); sys.modules['vm']=module; spec.loader.exec_module(module)
     import importlib as il
-    return {name:il.import_module('vm.'+name) for name in ('evolucao','client','model')}
+    return {name:il.import_module('vm.'+name) for name in ('evolucao','client','model','qualidade')}
 
 
 RESULTS=[]
@@ -439,10 +439,214 @@ def provar_servico(E,C,M):
           (models.revision('lote'),models.revision('ativ')))
 
 
+def provar_fase2(E,Q,M):
+    """Fase 2 (atributo e classe acrescentados): a classe nova da subida e o que fazer com
+    ela (operador e gerente), as camadas que refizeram os campos, a revisão da versão no
+    histórico e a chave (revisão, digest) com que a camada aberta compara o modelo."""
+    rel={'from_rev':1,'to_rev':2,'changes':[
+        {'kind':'field_added','class':'cobter_massa_dagua_a','field':'situacao_fisica'},
+        {'kind':'class_added','class':'edgv.infra_nova_p'},{'kind':'class_added','class':'infra_outra_p'},
+        {'kind':'class_added','class':'edgv.infra_nova_p'},{'kind':'value_added','class':None}]}
+    novas=E.classes_novas(rel)
+    check('fase 2: as classes novas da subida, na ordem e sem repetir',novas==['edgv.infra_nova_p','infra_outra_p'],novas)
+    # P12 (rodada 2): a classe chega à atividade em curso no Atualizar. As três situações.
+    camadas=[{'schema':'edgv','nome':'infra_nova_p'},{'schema':'edgv','nome':'cobter_massa_dagua_a'},
+             {'schema':'edgv','nome':'infra_cadastrada_p'}]
+    antes=['edgv.cobter_massa_dagua_a']; depois=['edgv.cobter_massa_dagua_a','edgv.infra_nova_p']
+    situacao=E.situacao_classes(novas,camadas,antes,depois,None,['edgv.infra_cadastrada_p'])
+    check('fase 2, P12: a classe que apareceu no clone chegou; a cadastrada fora do clone espera o lote; a de fora da subfase não é camada dela',
+          situacao=={'chegaram':['edgv.infra_nova_p'],'esperam_sessao':[],'esperam_lote':['edgv.infra_cadastrada_p'],
+                     'fora':['infra_outra_p']},situacao)
+    texto=E.texto_situacao_classes(situacao)
+    check('fase 2, P12: as três frases ao operador, sem a "chega às atividades iniciadas depois"',
+          texto=='Classe recebida neste Atualizar, disponível em "Carregar camadas": edgv.infra_nova_p. Cadastrada na subfase, '
+                 'mas o gerente ainda não atualizou o lote: edgv.infra_cadastrada_p. Ela chega no primeiro Atualizar depois disso. '
+                 'Classe nova no modelo que não é camada desta subfase: infra_outra_p.' and 'iniciadas depois' not in texto,texto)
+    # A forma do SAP 3.64.0 (`dados.ampliacao` do Atualizar da atividade).
+    resposta={'ampliacao':{'atualizacao_id':5,'classes_recebidas':['edgv.infra_nova_p'],'ja_tinha':['edgv.cobter_massa_dagua_a'],
+                           'feicoes':1,'aguardando_lote':['edgv.infra_cadastrada_p'],'aviso':'...'}}
+    pelo_sap=E.situacao_classes([],camadas,None,None,E.classes_recebidas_da_resposta(resposta),
+                                E.classes_aguardando_da_resposta(resposta))
+    check('fase 2, P12: sem ler o clone, a ampliação do SAP diz o que chegou e o que espera o lote; já presente não conta',
+          pelo_sap=={'chegaram':['edgv.infra_nova_p'],'esperam_sessao':[],'esperam_lote':['edgv.infra_cadastrada_p'],'fora':[]} and
+          E.classes_recebidas_da_resposta({}) is None and E.classes_aguardando_da_resposta({})==[] and
+          E.classes_recebidas_da_resposta({'ampliacao':{'added':['edgv.y'],'already':[]}})==['edgv.y'] and
+          E.classes_recebidas_da_resposta({'classes_recebidas':[{'schema':'edgv','nome':'x'}]})==['edgv.x'],
+          pelo_sap)
+    # Rodada 3: a ampliação que esperou a integração em curso (`aguardando_sessao`), no
+    # Atualizar e no Finalizar, e o plural das frases.
+    # A forma canônica do SAP 3.64.0 (Desvios, SERVIDOR rodada 4): `{sessao_id, classes}`.
+    sessao={'ampliacao':{'classes_recebidas':[],'aguardando_lote':[],
+                         'aguardando_sessao':{'sessao_id':'s-1','classes':['edgv.infra_nova_p']}}}
+    lidas=[E.classes_aguardando_sessao_da_resposta(d) for d in (
+        sessao,{'versionamento':sessao},{'ampliacao':{'aguardando_sessao':{'sessao_id':'s-1','classes':[]}}},
+        {'ampliacao':{'aguardando_sessao':None}},{},None,['edgv.y'],
+        {'ampliacao':{'aguardando_sessao':{'sessao_id':'s','classes':[{'schema':'edgv','nome':'x_p'}]}}},
+        {'ampliacao':{'aguardando_sessao':['edgv.z']}})]
+    check('fase 2, P12: a espera da integração em curso lida no Atualizar (dados) e no Finalizar (dados.versionamento); só a subida esperando não tem classe',
+          lidas==[['edgv.infra_nova_p'],['edgv.infra_nova_p'],[],[],[],[],[],['edgv.x_p'],['edgv.z']],lidas)
+    com_sessao=E.situacao_classes(novas,camadas,antes,antes,None,['edgv.infra_cadastrada_p'],['edgv.infra_nova_p'])
+    textos=[E.texto_situacao_classes(com_sessao),E.texto_aguardando_sessao(['edgv.infra_nova_p'],quando='finalizar'),
+            E.texto_aguardando_sessao(['a','b']),E.texto_aguardando_sessao(['']),E.texto_aguardando_sessao([])]
+    check('fase 2, P12: a classe que espera a integração em curso tem frase própria no Atualizar e no Finalizar, e não conta como espera do lote',
+          com_sessao['esperam_sessao']==['edgv.infra_nova_p'] and com_sessao['esperam_lote']==['edgv.infra_cadastrada_p'] and
+          'A classe edgv.infra_nova_p espera a integração em curso terminar' in textos[0] and
+          'no primeiro Atualizar depois disso' in textos[0] and 'lote: edgv.infra_nova_p' not in textos[0] and
+          textos[1].startswith('A classe edgv.infra_nova_p não foi recebida antes de integrar: o clone tem uma integração em curso') and
+          textos[2].startswith('As classes a, b esperam') and 'elas chegam' in textos[2] and
+          textos[3].startswith('A classe nova espera') and textos[4]=='',textos)
+    plural=E.texto_situacao_classes({'chegaram':['a','b'],'esperam_lote':['c','d']})
+    check('fase 2, P12: o plural das frases da classe recebida e da que espera o lote',
+          'Classes recebidas neste Atualizar, disponíveis em' in plural and 'Cadastradas na subfase' in plural and
+          'Elas chegam no primeiro Atualizar' in plural,plural)
+    regra=E.resumo_relatorio({'from_rev':1,'to_rev':2,'changes':[{'kind':'rule_added','class':'edgv.x','field':'nome'},
+                                                                 {'kind':'rule_added','class':'edgv.y'}]})
+    check('fase 2: o rule_added (regra nova para o que o repositório já tem) no resumo, no plural',
+          'Mudanças: 2 regras novas para campos ou classes que o repositório já tem.' in regra,regra)
+    provar_merge_aberto(E)
+    check('fase 2, P12: nada a dizer quando nada chegou nem espera',
+          E.texto_situacao_classes(E.situacao_classes([],camadas,antes,antes,None,[]))=='' and E.texto_situacao_classes({})=='')
+    gerente=E.texto_classes_novas(novas,gerente=True)
+    check('fase 2: ao gerente, cadastrar a classe nova e fazer o lote recebê-la; nada sem classe nova',
+          '"Importar Camadas"' in gerente and '"Gerenciador de Estilos"' in gerente and 'subfase' in gerente and
+          'edgv.infra_nova_p, infra_outra_p' in gerente and '"Atualizar modelo do lote"' in gerente and
+          'próximo Atualizar' in gerente and 'quando nasceu' not in gerente and
+          E.texto_classes_novas([])=='' and E.texto_classes_novas(None,gerente=True)=='',gerente)
+    # O aviso que dura no Gerente (P10 e P12): a coluna "Classes novas" da base e do lote.
+    linhas=[{'papel':'base','classes_sem_camada':['edgv.infra_nova_p']},
+            {'papel':'lote','classes_sem_camada':[],'classes_a_receber':['edgv.infra_cadastrada_p']},
+            {'papel':'lote','classes_sem_camada':None},{'papel':'lote','classes_sem_camada':[],'classes_a_receber':[]},
+            {'papel':'atividade','classes_a_receber':['x']},{'papel':'base'}]
+    colunas=[E.coluna_classes(l) for l in linhas]
+    check('fase 2, P10/P12: a coluna "Classes novas" diz sem camada e a receber na base e no lote; nulo é "não se sabe"',
+          colunas==['sem camada: edgv.infra_nova_p','a receber: edgv.infra_cadastrada_p','não se sabe','','',''],colunas)
+    dicas=[E.dica_classes(l) for l in linhas[:3]]
+    check('fase 2, P10/P12: a dica diz o que fazer em cada caso, e a cor de alerta só com classe pendente',
+          '"Importar Camadas"' in dicas[0] and '"Atualizar modelo do lote"' in dicas[1] and 'não conseguiu' in dicas[2] and
+          [E.linha_com_classe_pendente(l) for l in linhas]==[True,True,False,False,True,False],dicas)
+    base={'base':{'modelo_rev':2,'rotulo':ROTULO2,'classes_sem_camada':['edgv.infra_nova_p']},'publicacoes':[]}
+    texto=E.texto_publicacao(base)
+    check('fase 2, P10: a linha da base no painel do Gerente diz as classes sem camada',
+          'Classes do modelo sem camada de subfase: edgv.infra_nova_p.' in texto and
+          'Classes do modelo' not in E.texto_publicacao({'base':{'modelo_rev':2,'classes_sem_camada':None}}),texto)
+    simulada={'classes_pedidas':['edgv.infra_nova_p','edgv.infra_outra_p'],'ampliacao':{'added':['edgv.infra_nova_p'],
+              'already':['edgv.infra_outra_p'],'rows':1},'classes_recebidas':None}
+    aplicada=dict(simulada,classes_recebidas=['edgv.infra_nova_p','edgv.infra_outra_p'],ampliacao={'rows':4})
+    textos=[E.texto_recepcao(simulada,True,'lote-10'),E.texto_recepcao(aplicada,False,'lote-10'),
+            E.texto_recepcao({'classes_pedidas':['x'],'ampliacao':{'added':[],'rows':0}},False,'lote-10')]
+    check('fase 2, P12: o receber classes do lote diz o que receberia (o added do motor), o que recebeu e as feições',
+          textos==['Simulação (nada mudou): o lote lote-10 recebe a classe edgv.infra_nova_p, com 1 feição.',
+                   'O lote lote-10 recebeu as classes edgv.infra_nova_p, edgv.infra_outra_p, com 4 feições. As atividades '
+                   'do lote as recebem no próximo Atualizar ou Finalizar.',
+                   'O lote lote-10 não recebeu classe nova.'],textos)
+    recusa=E.frase_da_recusa('class_unknown',None,{'classes':['edgv.infra_nova_p']})
+    check('fase 2, P12: a recusa class_unknown diz a classe e que o gerente atualiza o lote antes',
+          '(edgv.infra_nova_p)' in recusa and 'Atualizar modelo do lote' in recusa and recusa.endswith('[class_unknown]'),recusa)
+    resumo=E.resumo_relatorio(rel)
+    check('fase 2: o relatório do gerente lista as classes novas',
+          'Classes novas: edgv.infra_nova_p, infra_outra_p.' in resumo and
+          resumo[1]=='Mudanças: 1 campo novo, 3 classes novas e 1 valor novo de domínio.',resumo)
+    relidas={'cobter_massa_dagua_a':{'novos':['situacao_fisica','operacional'],'recusa':None},
+             'aux_revisao_p':{'novos':[],'recusa':None},
+             'infra_via_l':{'novos':[],'saem':['revestimento'],'recusa':'O modelo do clone tirou ou mudou campos da camada infra_via_l.'}}
+    texto=E.texto_campos_relidos(relidas)
+    check('fase 2: as camadas que ganharam campo, e a recusa da camada com edição pendente',
+          texto=='Campos novos nas camadas abertas, com o valor inicial nas feições existentes: cobter_massa_dagua_a '
+                 '(situacao_fisica, operacional). O modelo do clone tirou ou mudou campos da camada infra_via_l.',texto)
+    check('fase 2: sem camada relida, nada a dizer',E.texto_campos_relidos({})=='' and
+          E.texto_campos_relidos({'a':{'novos':[],'recusa':None}})=='' and E.texto_campos_relidos(None)=='')
+    versoes=[Q.modelo_da_versao(v,2) for v in ({'modelo_rev':1,'projetada':True,'campos_projetados':['situacao_fisica']},
+                                                {'model_rev':1,'projected':True},{'model_rev':2,'projected':False},
+                                                {'modelo_rev':2,'projetada':True,'campos_projetados':[]},
+                                                {},{'modelo_rev':True,'projetada':True},{'modelo_rev':'x'})]
+    check('fase 2: a versão do histórico diz a revisão em que nasceu, em qual é lida projetada e o valor inicial',
+          versoes==['r1, projetada em r2 (valor inicial, sem edição: situacao_fisica)','r1, projetada em r2','r2',
+                    'r2, projetada','','projetada',''],versoes)
+    linha=Q.linha_versao({'seq':3,'operacao':'update','modelo_rev':1,'projetada':True},None)
+    normal=Q.normalizar({'modelo_rev':3,'versoes':[]})
+    check('fase 2: a linha da versão tem a coluna Modelo, a última, e a consulta guarda a revisão em que se lê',
+          Q.COLUNAS_VERSOES[-1]=='Modelo' and len(linha)==len(Q.COLUNAS_VERSOES) and linha[-1]=='r1, projetada' and
+          normal['modelo_rev']==3 and Q.normalizar({})['modelo_rev'] is None,(linha,normal))
+    models=M.Models()
+    vazio=models.key('clone-1')
+    models.revisions['clone-1']={'rev':2,'rotulo':ROTULO2,'atrasado':False}; models.last['clone-1']='a'*64
+    models.revisions['clone-2']={'rev':None,'rotulo':None,'atrasado':False}; models.last['clone-2']='b'*64
+    check('fase 2: a chave do modelo de um repositório é (revisão, digest), None sem resposta',
+          vazio is None and models.key('clone-1')==(2,'a'*64) and models.key('clone-2')==(None,'b'*64) and
+          models.key('clone-1')!=(2,'b'*64),(vazio,models.key('clone-1'),models.key('clone-2')))
+    frase=E.frase_da_recusa('phase_unsupported',None,{'phase':2,'max_phase':1,'changes':[{'kind':'field_added'}]})
+    check('fase 2: a recusa de fase diz a fase pedida e o teto do repositório (max_phase), sem afirmar o teto do motor',
+          '(fase 2, e este repositório aplica até a fase 1: 1 campo novo)' in frase and 'só valores' not in frase and
+          'PostGIS' in frase,frase)
+
+
+def provar_merge_aberto(E):
+    """Rodada 4 (defeito C1 da prova ponta a ponta, SERVIDOR rodada 7): a integração da
+    atividade aberta no lote no Atualizar, as classes que o Finalizar dispensou, as
+    sessões descartadas e a recusa `open_session` da própria atividade."""
+    aberta={'sessao_id':'m-1','repo_id':'lote-10','modo':'merge','decidida':False,'aviso':'Frase do SAP. Nada foi alterado.','avisos':['religada']}
+    resposta={'repo_id':'ativ-1','sessao_id':None,'sessao_aberta':aberta,
+              'ampliacao':{'aguardando_sessao':{'sessao_id':'m-1','classes':['edgv.a_p']},'aviso':'...'}}
+    lidas=[E.sessao_aberta_da_resposta(d) for d in (resposta,{'versionamento':resposta},{'sessao_aberta':{'sessao_id':None}},{},None)]
+    check('rodada 4: a sessão aberta no lote lida da resposta (e de dados.versionamento); sem id, nada',
+          lidas==[aberta,aberta,None,None,None],lidas)
+    textos=[E.texto_sessao_aberta(aberta),E.texto_sessao_aberta(dict(aberta,aviso=None)),
+            E.texto_sessao_aberta(dict(aberta,aviso='',decidida=True)),E.texto_sessao_aberta(None)]
+    check('rodada 4: a frase da sessão aberta é a do SAP; sem ela, a do plugin por decidida, sempre com o Finalizar',
+          textos[0]=='Frase do SAP. Nada foi alterado.' and 'decida-o' in textos[1] and 'Finalizar' in textos[1] and
+          'que você decidiu' in textos[2] and 'Finalizar' in textos[2] and textos[3]=='',textos)
+    classes=E.texto_aguardando_sessao(E.classes_aguardando_sessao_da_resposta(resposta),merge=True)
+    check('rodada 4: com o merge aberto, a classe não chega a este clone, e as atividades seguintes a recebem do lote',
+          classes.startswith('A classe edgv.a_p não chega a este clone enquanto a integração da atividade estiver aberta') and
+          'as atividades seguintes a recebem do lote' in classes and 'primeiro Atualizar' not in classes and
+          E.texto_aguardando_sessao([],merge=True)=='',classes)
+    final={'versionamento':{'ampliacao':{'dispensadas':['edgv.a_p','edgv.b_p'],
+                                         'aviso':'As classes edgv.a_p, edgv.b_p não entraram no clone: o merge encerra a atividade.'},
+                            'avisos_sessao':['A sessão de merge v-1, com 1 decisão(ões) gravada(s), foi descartada: superada.']}}
+    sem_aviso={'versionamento':{'ampliacao':{'dispensadas':['edgv.a_p']}}}
+    aviso_parcial={'versionamento':{'ampliacao':{'dispensadas':['edgv.a_p','edgv.c_p'],'aviso':'Só edgv.a_p.'}}}
+    dispensa=[E.texto_dispensadas(d) for d in (final,sem_aviso,aviso_parcial,{})]
+    check('rodada 4: o Finalizar diz as classes dispensadas e o porquê (o aviso do SAP, ou a frase do plugin com ele)',
+          E.classes_dispensadas_da_resposta(final)==['edgv.a_p','edgv.b_p'] and
+          dispensa[0]=='As classes edgv.a_p, edgv.b_p não entraram no clone: o merge encerra a atividade.' and
+          dispensa[1].startswith('A classe edgv.a_p não foi recebida por este clone: o Finalizar aplicou a integração') and
+          dispensa[2].startswith('As classes edgv.a_p, edgv.c_p não foram recebidas') and dispensa[2].endswith('Só edgv.a_p.') and
+          dispensa[3]=='',dispensa)
+    avisos=[E.avisos_sessao_da_resposta(d) for d in (final,resposta,{'avisos_sessao':['x','x'],'sessao_aberta':dict(aberta,avisos=['x','y'])},{})]
+    texto=E.texto_avisos_sessao(avisos[0])
+    check('rodada 4: as sessões descartadas ou religadas (avisos_sessao e os avisos da sessão aberta), em destaque e sem repetir',
+          avisos==[['A sessão de merge v-1, com 1 decisão(ões) gravada(s), foi descartada: superada.'],['religada'],['x','y'],[]] and
+          texto.startswith('Leia antes de seguir') and 'refeita' in texto and 'v-1' in texto and E.texto_avisos_sessao([])=='' and
+          'refazer' in E.TITULO_AVISOS_SESSAO,(avisos,texto))
+    propria='A sessão s-9 é desta atividade e tem decisão gravada: clique em Finalizar, que a aplica e encerra a atividade. Nada foi alterado.'
+    frases=[E.traduzir('recusa_versionamento',propria,{'codigo_servico':'open_session','sessions':[{'id':'s-9','mode':'merge'}]}),
+            E.traduzir('recusa_versionamento','A preparação falhou no serviço de versionamento: open session',
+                       {'codigo_servico':'open_session','sessions':[{'id':'s-9','mode':'merge'}]}),
+            E.traduzir('recusa_versionamento',propria,{'codigo_servico':'model_behind'})]
+    class Erro(Exception):
+        codigo='recusa_versionamento'; dados={'codigo_servico':'open_session'}
+    check('rodada 4: a recusa open_session da própria atividade fica com a frase do SAP; a genérica segue para o resto',
+          frases[0]==propria+' [open_session]' and 'a atualização do modelo espera' in frases[1] and
+          frases[2]!=propria+' [open_session]' and E.frase_do_erro(Erro(frases[0]))==frases[0],frases)
+    # Rodada 5 (SERVIDOR rodada 8): a CHAVE `dados.frase_do_sap` marca a frase do SAP; o fecho fica de reserva.
+    ampliacao='O pai deste clone não tem as classes edgv.x_p: o gerente precisa atualizar o lote. Nada foi alterado.'
+    sem_fecho='A sessão s-9 é desta atividade e tem decisão gravada: clique em Finalizar.'
+    chave=[E.traduzir('recusa_versionamento',ampliacao,{'codigo_servico':'class_unknown','classes':['edgv.x_p'],'frase_do_sap':True}),
+           E.traduzir('recusa_versionamento',sem_fecho,{'codigo_servico':'open_session','frase_do_sap':True}),
+           E.traduzir('recusa_versionamento',ampliacao,{'codigo_servico':'class_unknown','classes':['edgv.x_p']}),
+           E.traduzir('recusa_versionamento',sem_fecho,{'codigo_servico':'open_session','frase_do_sap':'sim'}),
+           E.frase_propria_do_sap('open_session',propria+' [open_session]',{'frase_do_sap':True})]
+    check('rodada 5: com frase_do_sap a frase do SAP vale para qualquer código, com o fecho ou sem; sem a chave, só a open_session com o fecho',
+          chave[0]==ampliacao+' [class_unknown]' and chave[1]==sem_fecho+' [open_session]' and
+          chave[2]!=ampliacao+' [class_unknown]' and '[class_unknown]' in chave[2] and
+          chave[3]!=sem_fecho+' [open_session]' and chave[4]==propria+' [open_session]',chave)
+
+
 def rodar():
     RESULTS.clear()
     m=carregar()
-    for nome,funcao in (('frases',lambda:provar_frases(m['evolucao'])),
+    for nome,funcao in (('fase2',lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model'])),
+                        ('frases',lambda:provar_frases(m['evolucao'])),
                         ('kinds',lambda:provar_kinds(m['evolucao'])),
                         ('arquivo',lambda:provar_arquivo(m['evolucao'],tempfile.mkdtemp(prefix='prova_modelo_'))),
                         ('servico',lambda:provar_servico(m['evolucao'],m['client'],m['model']))):
@@ -454,7 +658,74 @@ def rodar():
 
 def degradacoes(m):
     """Versões erradas plausíveis da saída real, uma por vez (a prova tem de reprovar cada uma)."""
-    E=m['evolucao']; M=m['model']
+    E=m['evolucao']; M=m['model']; Q=m['qualidade']
+    # Fase 2: a classe de fora da subfase dada como pronta, a classe repetida, a recusa
+    # da camada com edição pendente calada, a versão sem a revisão e a chave do modelo
+    # só pelo digest (a revisão que muda sem o digest passaria).
+    yield 'fase2: classe de fora da subfase dada como cadastrada',E,'_no_pacote',lambda classe,camadas:True
+    yield 'fase2 P12: o que apareceu no clone não conta como chegada',E,'situacao_classes',\
+        (lambda orig:lambda novas=None,camadas=None,antes=None,depois=None,recebidas=None,a_receber=None,a_sessao=None:
+         orig(novas,camadas,None,None,recebidas,a_receber,a_sessao))(E.situacao_classes)
+    yield 'fase2 P12: a espera da integração em curso ignorada',E,'classes_aguardando_sessao_da_resposta',lambda dados:[]
+    yield 'fase2 P12: a espera da integração em curso só no topo de dados (o Finalizar a perde)',\
+        E,'classes_aguardando_sessao_da_resposta',\
+        lambda dados:E._lista_classes(((dados or {}).get('ampliacao') or {}).get('aguardando_sessao'))
+    yield 'fase2 P12: a classe que espera a integração dada como esperando o lote',E,'situacao_classes',\
+        (lambda orig:lambda novas=None,camadas=None,antes=None,depois=None,recebidas=None,a_receber=None,a_sessao=None:
+         orig(novas,camadas,antes,depois,recebidas,a_receber,None))(E.situacao_classes)
+    yield 'fase2 P12: o Finalizar com a frase do Atualizar',E,'texto_aguardando_sessao',\
+        (lambda orig:lambda classes,quando='atualizar':orig(classes))(E.texto_aguardando_sessao)
+    yield 'rodada 4: a sessão aberta no lote ignorada',E,'sessao_aberta_da_resposta',lambda dados:None
+    yield 'rodada 4: a sessão aberta só no topo de dados',E,'sessao_aberta_da_resposta',\
+        lambda dados:(dados or {}).get('sessao_aberta') if isinstance((dados or {}).get('sessao_aberta'),dict) and (dados or {})['sessao_aberta'].get('sessao_id') else None
+    yield 'rodada 4: a frase do plugin no lugar da do SAP',E,'texto_sessao_aberta',\
+        (lambda orig:lambda aberta:orig(dict(aberta,aviso=None)) if isinstance(aberta,dict) else orig(aberta))(E.texto_sessao_aberta)
+    yield 'rodada 4: com o merge aberto, a classe chega no próximo Atualizar',E,'texto_aguardando_sessao',\
+        (lambda orig:lambda classes,quando='atualizar',merge=False:orig(classes,quando))(E.texto_aguardando_sessao)
+    yield 'rodada 4: as dispensadas ignoradas',E,'classes_dispensadas_da_resposta',lambda dados:[]
+    yield 'rodada 4: as dispensadas sem o porquê',E,'texto_dispensadas',\
+        lambda dados:('Classes não recebidas: '+', '.join(E.classes_dispensadas_da_resposta(dados))+'.') if E.classes_dispensadas_da_resposta(dados) else ''
+    yield 'rodada 4: os avisos da sessão ignorados',E,'avisos_sessao_da_resposta',lambda dados:[]
+    yield 'rodada 4: os avisos só do avisos_sessao do topo',E,'avisos_sessao_da_resposta',\
+        lambda dados:[str(a) for a in ((dados or {}).get('avisos_sessao') or [])]
+    yield 'rodada 4: a frase genérica sobre a do SAP na open_session',E,'frase_propria_do_sap',lambda codigo,mensagem,dados=None:None
+    yield 'rodada 5: a chave frase_do_sap ignorada (só o fecho)',E,'frase_propria_do_sap',\
+        (lambda orig:lambda codigo,mensagem,dados=None:orig(codigo,mensagem,None))(E.frase_propria_do_sap)
+    yield 'rodada 5: sem a reserva do fecho (só a chave)',E,'frase_propria_do_sap',\
+        (lambda orig:lambda codigo,mensagem,dados=None:orig(codigo,mensagem,dados) if isinstance(dados,dict) and dados.get('frase_do_sap') else None)(E.frase_propria_do_sap)
+    yield 'rodada 4: a espera canônica sem a lista de classes',E,'classes_aguardando_sessao_da_resposta',\
+        lambda dados:E._lista_classes(E._ampliacao(dados).get('aguardando_sessao')) if isinstance(E._ampliacao(dados).get('aguardando_sessao'),list) else []
+    yield 'fase2 P12: o plural das frases no singular',E,'texto_situacao_classes',\
+        (lambda orig:lambda s:orig(s).replace('Classes recebidas neste Atualizar, disponíveis','Classes recebidas neste Atualizar, disponível')
+         .replace('Cadastradas na subfase','Cadastrada na subfase'))(E.texto_situacao_classes)
+    yield 'fase2 P12: a frase de antes (chega às atividades iniciadas depois)',E,'texto_situacao_classes',\
+        lambda s:' '.join(['Classe nova na subfase, mas fora do clone desta atividade: '+', '.join(s.get('esperam_lote') or [])+
+                           '; ela chega às atividades iniciadas depois.'] if (s or {}).get('esperam_lote') else [])
+    yield 'fase2 P10/P12: coluna sem as classes a receber',E,'coluna_classes',\
+        (lambda orig:lambda linha:orig({k:v for k,v in (linha or {}).items() if k!='classes_a_receber'}))(E.coluna_classes)
+    yield 'fase2 P10: nulo lido como nada pendente',E,'coluna_classes',\
+        (lambda orig:lambda linha:orig({k:([] if v is None and k.startswith('classes_') else v)
+                                        for k,v in (linha or {}).items()}))(E.coluna_classes)
+    yield 'fase2 P10: a base sem a linha das classes sem camada',E,'texto_classes_da_base',lambda dados:''
+    yield 'fase2 P12: class_unknown sem a classe',E,'_lista_classes',lambda valor:[]
+    yield 'fase2 P12: o aguardando_lote do SAP ignorado',E,'classes_aguardando_da_resposta',lambda dados:[]
+    yield 'fase2 P12: a simulação do receber classes lê as pedidas, não o added do motor',E,'classes_da_atualizacao',\
+        lambda linha:(E._lista_classes((linha or {}).get('classes_pedidas')),E._lista_classes((linha or {}).get('classes_pedidas')),None)
+    yield 'fase2: classe nova repetida',E,'classes_novas',\
+        lambda relatorio:[m.get('class') for m in (relatorio or {}).get('changes') or [] if m.get('kind')=='class_added']
+    yield 'fase2: campos relidos sem a recusa',E,'texto_campos_relidos',\
+        (lambda orig:lambda relidas:orig({k:dict(v,recusa=None) for k,v in (relidas or {}).items()}))(E.texto_campos_relidos)
+    yield 'fase2: versão sem a projeção',Q,'modelo_da_versao',\
+        lambda v,corrente=None:'r'+str(v.get('modelo_rev') or v.get('model_rev')) if (v.get('modelo_rev') or v.get('model_rev')) else ''
+    yield 'fase2: versão sem os campos projetados',Q,'modelo_da_versao',\
+        (lambda orig:lambda v,corrente=None:orig(dict(v,campos_projetados=None),corrente))(Q.modelo_da_versao)
+    yield 'fase2: chave do modelo só pelo digest',M.Models,'key',lambda self,repo:(None,self.last.get(str(repo))) if str(repo) in self.last else None
+    yield 'fase2: recusa de fase com a frase da fase 1',E,'RECUSAS',\
+        dict(E.RECUSAS,phase_unsupported='A revisão nova do modelo tem mudança que esta versão do motor ainda não executa{detalhe}. '
+                                         'Nada mudou: nesta fase o motor sobe só valores e rótulos de domínio.')
+    yield 'fase2: recusa de fase sem o teto do repositório',E,'_detalhe',\
+        (lambda orig:lambda codigo,dados:orig(codigo,{k:v for k,v in E._fonte(dados).items() if k!='max_phase'}
+                                               if isinstance(dados,dict) else dados))(E._detalhe)
     # O censo dos `kind` do motor: a tabela de antes (deduzida do contrato), o tipo
     # desconhecido sem o nome cru (como na primeira 4.10.0, "1 outra mudança") e o
     # evolution.rs real com um `kind` emitido por uma forma que a leitura não conhece.
@@ -529,7 +800,8 @@ def main():
                 restaurar=lambda modulo=modulo,atributo=atributo,original=original:setattr(modulo,atributo,original)
             try:
                 RESULTS.clear()
-                for funcao in (lambda:provar_frases(m['evolucao']),
+                for funcao in (lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model']),
+                               lambda:provar_frases(m['evolucao']),
                                lambda:provar_kinds(m['evolucao']),
                                lambda:provar_arquivo(m['evolucao'],tempfile.mkdtemp(prefix='prova_modelo_')),
                                lambda:provar_servico(m['evolucao'],m['client'],m['model'])):

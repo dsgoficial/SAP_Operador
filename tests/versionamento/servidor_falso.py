@@ -316,6 +316,57 @@ class Estado:
                               {'kind':'value_added','class':'cobter_massa_dagua_a','field':'tipo_massa_dagua','destructive':False,'step':None},
                               {'kind':'label_changed','class':'cobter_massa_dagua_a','field':'tipo_massa_dagua','destructive':False,'step':None}]
         self.perdas_modelo=None; self.aceites=[]; self.recusa_modelo=None; self.dado_producao_id=4
+        # Fase 2 (atributo e classe acrescentados): o documento do modelo muda com a
+        # revisão (`digest_modelo`, os domínios e as regras de campo acrescentados) e a
+        # subida do clone (`subir_modelo`) roda `ao_subir`, que acrescenta o campo ou a
+        # classe como o motor: a tabela ganha a coluna, as linhas existentes recebem o
+        # valor inicial (a projeção) e a geração sobe. `camadas_extra` entra nas camadas
+        # do pacote, como o gerente põe a classe nova na subfase.
+        self.digest_modelo='d'*64; self.dominios_extra={}; self.regras_extra={}; self.ao_subir=None; self.camadas_extra=[]
+        # P12 (a classe nova chega à atividade em curso): `ao_atualizar` roda uma vez no
+        # `atualizar` depois da subida, como a ampliação do clone (`clone_extend`), e o
+        # que devolver entra em `dados` da resposta (as chaves do SAP para a classe).
+        self.ao_atualizar=None
+        # `ao_finalizar` roda uma vez no `finaliza` que conclui, e o que devolver entra em
+        # `dados.versionamento` (a ampliação que esperou a integração em curso, P12).
+        self.ao_finalizar=None
+        # A sessão de merge da atividade aberta no lote (SAP 3.64.0, rodada 7 da SERVIDOR):
+        # `merge_aberto` = {decidida, classes, avisos}; o `atualizar` não puxa, não sobe nem
+        # amplia e responde 200 com `sessao_id` nulo e `sessao_aberta`, como
+        # `respostaComMergeAberto` de `ciclo_atividade.js`. `recusa_frase` é a frase do SAP
+        # na recusa `recusa_modelo` (a `open_session` da própria atividade).
+        self.merge_aberto=None; self.recusa_frase=None
+
+    # Campo e classe acrescentados (fase 2) ---------------------------------------------
+
+    def _novo_digest(self):
+        self.digest_modelo=hashlib.sha256(json.dumps([self.dominios_extra,self.regras_extra,sorted(self.specs)],
+                                                     sort_keys=True).encode('utf-8')).hexdigest()
+
+    def acrescentar_campo(self,dataset,campo,inicial,regra=None,posicao=None):
+        """O campo novo na classe, com o valor inicial projetado nas feições existentes.
+        `posicao` o põe no meio da lista do `/datasets` (o serviço não promete o fim)."""
+        with self.lock:
+            campos=self.specs[dataset]['fields']
+            campos.insert(len(campos) if posicao is None else posicao,dict(campo))
+            for feature in self.features[dataset].values():
+                feature['properties'][campo['name']]=inicial
+            if regra: self.regras_extra.setdefault(dataset,{})[campo['name']]=dict(regra)
+            self.generation+=1; self._novo_digest()
+
+    def acrescentar_valor(self,dominio,codigo,rotulo):
+        """Valor novo de domínio (o documento do modelo muda, as tabelas não)."""
+        with self.lock:
+            self.dominios_extra.setdefault(dominio,[]).append({'code':codigo,'label':rotulo})
+            self.generation+=1; self._novo_digest()
+
+    def acrescentar_classe(self,spec,features=(),regras=None):
+        """A classe nova no clone, com as feições dela."""
+        with self.lock:
+            self.specs[spec['name']]=copy.deepcopy(spec)
+            self.features[spec['name']]={f['id']:copy.deepcopy(f) for f in features}
+            if regras: self.regras_extra[spec['name']]=dict(regras)
+            self.generation+=1; self._novo_digest()
 
     # A revisão do modelo (fase 1 da evolução do modelo) ------------------------------
 
@@ -346,6 +397,8 @@ class Estado:
                    'losses':{'total':len(self.perdas_modelo or []),'unintegrated':len(self.perdas_modelo or []),'by_class':{}},
                    'accepted_loss':aceite,'warnings':[]}
         self.rev_clone=para
+        if callable(self.ao_subir):
+            ao_subir=self.ao_subir; self.ao_subir=None; ao_subir(self)
         return None,{'de':de,'para':para,'rotulo':self.rotulos.get(para),'relatorio':relatorio}
 
     def modelo_base(self):
@@ -435,10 +488,29 @@ class Estado:
         self.decisoes.append(body); self.renumeradas[id(body)]=renumbered
 
     def decisoes_da_sessao(self):
+        # Como o `decision_brief` do serviço (sync_ops.rs): `outcome` diz como a decisão foi
+        # tomada, e `result_kind` o lado relido, na orientação da SESSÃO (no merge `ours` é
+        # o lote; no pull, o clone).
         return [{'class':d.get('dataset'),'dsg_id':d.get('id'),'actor':str(uuid.UUID(int=1)),'nome':'Sd Teste',
                  'at':'2026-12-03T1'+str(min(9,n))+':00:00Z','reason':d.get('reason'),
-                 'outcome':d.get('choice') or ('delete' if d.get('delete') else 'state'),'renumbered':self.renumeradas.get(id(d))}
+                 'outcome':'resolved','result_kind':self._lado_relido(d),'renumbered':self.renumeradas.get(id(d))}
                 for n,d in enumerate(self.decisoes)]
+
+    def _lado_relido(self,decisao):
+        if decisao.get('choice')=='both': return 'both'
+        if decisao.get('delete') or decisao.get('result') is None: return 'absent'
+        item=next((i for i in self.items if i.get('feature_id')==decisao.get('id')),None) or {}
+        lados={'ours':item.get('ours'),'theirs':item.get('theirs')}
+        if self.sessao_repo==self.atividade: lados={'ours':lados['theirs'],'theirs':lados['ours']}
+        propriedades=(decisao.get('result') or {}).get('properties')
+        for lado in ('ours','theirs'):
+            if isinstance(lados[lado],dict) and lados[lado].get('properties')==propriedades: return lado
+        return 'state'
+
+    # A recusa com frase própria do SAP (3.64.0, SERVIDOR rodada 8): `dados.frase_do_sap`.
+    frase_do_sap=False
+    # O aviso de decidir de novo também no 409 do mesmo pedido (SERVIDOR rodada 8).
+    avisos_409=()
 
     # pacote ---------------------------------------------------------------------
     def pacote(self):
@@ -457,7 +529,8 @@ class Estado:
             'dado_producao':{'tipo_dado_producao_id':4 if self.modo=='versionado' else 2},
             'camadas':[{'schema':'edgv','nome':'cobter_massa_dagua_a','documentacao':'https://exemplo.invalid/doc/cobter'},
                        {'schema':'edgv','nome':'aux_revisao_p','camada_apontamento':True,'atributo_filtro_subfase':'subfase_id',
-                        'atributo_situacao_correcao':'situacao_correcao','atributo_justificativa_apontamento':'justificativa'}],
+                        'atributo_situacao_correcao':'situacao_correcao','atributo_justificativa_apontamento':'justificativa'}]+
+                      copy.deepcopy(self.camadas_extra),
             'estilos':[{'f_table_schema':'edgv','f_table_name':'cobter_massa_dagua_a','stylename':'padrao','styleqml':qml}],
             'alias':[{'definicao_alias':json.dumps([{'camadaNome':'cobter_massa_dagua_a','camadaApelido':'',
                                                       'atributosApelido':[{'nome':'nome','alias':'Nome da massa d água'}]}])}],
@@ -489,9 +562,16 @@ class Estado:
 
     # serviço --------------------------------------------------------------------
     def model(self):
-        return {'digest':'d'*64,'domains':{'tipo_massa_dagua':[{'code':1,'label':'Lago (1)'},{'code':2,'label':'Represa (2)'}]},
+        modelo={'digest':self.digest_modelo,'domains':{'tipo_massa_dagua':[{'code':1,'label':'Lago (1)'},{'code':2,'label':'Represa (2)'}]},
                 'classes':{'cobter_massa_dagua_a':{'identity':{'kind':'uuid','field':'id'},
                                                    'fields':{'tipo_massa_dagua':{'domain':'tipo_massa_dagua'},'nome':{'max_length':80}}}}}
+        # Fase 2: os valores, os domínios e as regras acrescentados pela revisão.
+        for dominio,valores in self.dominios_extra.items():
+            modelo['domains'].setdefault(dominio,[]).extend(copy.deepcopy(valores))
+        for classe,regras in self.regras_extra.items():
+            alvo=modelo['classes'].setdefault(classe,{'identity':{'kind':'uuid','field':'id'},'fields':{}})
+            alvo['fields'].update(copy.deepcopy(regras))
+        return modelo
 
     def page(self,dataset,q):
         rows=sorted(self.features[dataset].values(),key=lambda f:f['id'])
@@ -697,7 +777,8 @@ class Handler(BaseHTTPRequestHandler):
                 if estado.modo=='versionado' and pending:
                     return self._send(409,{'version':'3.32.0','success':False,'message':'A integração da atividade tem conflitos.',
                                            'dados':{'sessao_id':estado.sessao,'repo_id':estado.sessao_repo,
-                                                    'conflitos':[{'dataset':i['dataset'],'id':i['feature_id']} for i in pending]}})
+                                                    'conflitos':[{'dataset':i['dataset'],'id':i['feature_id']} for i in pending],
+                                                    **({'avisos_sessao':list(estado.avisos_409)} if estado.avisos_409 else {})}})
                 # As composições automáticas (3.59.0) como o `finaliza` do SAP as manda
                 # (distribuicao_ctrl.js e ciclo_atividade.js): no topo de `dados` e dentro de
                 # `versionamento`, a saída da integração, onde o 4.7.0 as procurava.
@@ -708,32 +789,62 @@ class Handler(BaseHTTPRequestHandler):
                     if modelo: integracao['modelo']=modelo
                     return self._send(200,{'version':'3.59.0','success':True,'message':'Atividade finalizada com sucesso.',
                                            'dados':{'versionamento':integracao,**colhida}})
-                if modelo:
-                    return self._send(200,{'version':'3.63.0','success':True,'message':'Atividade finalizada com sucesso.',
-                                           'dados':{'versionamento':{'repositorio_id':estado.atividade,'modelo':modelo}}})
+                extra=None
+                if callable(estado.ao_finalizar):
+                    ao_finalizar=estado.ao_finalizar; estado.ao_finalizar=None
+                    extra=ao_finalizar(estado) or {}
+                if modelo or extra:
+                    integracao={'repositorio_id':estado.atividade,**({'modelo':modelo} if modelo else {}),**(extra or {})}
+                    return self._send(200,{'version':'3.64.0' if extra else '3.63.0','success':True,
+                                           'message':'Atividade finalizada com sucesso.','dados':{'versionamento':integracao}})
                 return self._send(200,{'version':'3.32.0','success':True,'message':'Atividade finalizada com sucesso.'})
             if path.startswith('/api/versionamento/atividade/') and path.endswith('/atualizar') and method=='POST':
                 estado.atualizacoes.append(path)
                 if estado.recusa_modelo:
                     return self._send(409,{'version':'3.63.0','success':False,'codigo':'recusa_versionamento',
-                                           'message':'O serviço de versionamento recusou a tarefa.',
+                                           'message':estado.recusa_frase or 'O serviço de versionamento recusou a tarefa.',
                                            # O detalhe na forma do motor (`result` da tarefa, Desvios da MOTOR).
                                            'dados':{'codigo_servico':estado.recusa_modelo,
+                                                    **({'frase_do_sap':True} if estado.frase_do_sap else {}),
+                                                    **({'avisos_sessao':list(estado.avisos_409)} if estado.avisos_409 else {}),
                                                     'sessions':[{'id':'s-9','mode':'pull','source_id':estado.lote,
                                                                  'target_id':estado.atividade}]}})
+                if estado.merge_aberto is not None:
+                    aberto=estado.merge_aberto; classes=list(aberto.get('classes') or [])
+                    sid=estado.sessao
+                    aviso=(('A sessão de merge '+sid+', que você decidiu, está aberta no lote: clique em Finalizar, que a aplica '
+                            'e encerra a atividade. O Atualizar não puxa o lote enquanto ela estiver aberta: o pull reabriria '
+                            'o mesmo conflito, e a decisão se perderia. Nada foi alterado.') if aberto.get('decidida') else
+                           ('A sessão de merge '+sid+' tem conflito aberto no lote: decida-o (Conflitos pendentes) e clique em '
+                            'Finalizar, que a aplica e encerra a atividade. O Atualizar não puxa o lote enquanto ela estiver '
+                            'aberta: o pull reabriria o mesmo conflito. Nada foi alterado.'))
+                    dados={'repo_id':estado.atividade,'sessao_id':None,'compostas':[],'compostas_truncado':False,'contagens':None,
+                           'sessao_aberta':{'sessao_id':sid,'repo_id':estado.lote,'modo':'merge','decidida':bool(aberto.get('decidida')),
+                                            'aviso':aviso,'avisos':list(aberto.get('avisos') or [])}}
+                    if classes or aberto.get('atrasado'):
+                        dados['ampliacao']={'atualizacao_id':None,'classes_recebidas':[],'ja_tinha':[],'feicoes':0,'avisos':[],
+                                            'aguardando_lote':[],'aguardando_sessao':{'sessao_id':sid,'classes':classes},
+                                            'aviso':'A sessão '+sid+' se conclui antes: a subida do modelo'+
+                                                    (' e as classes '+', '.join(classes) if classes else '')+
+                                                    ' ficam para depois do Finalizar, que conclui o merge.'}
+                    return self._send(200,{'version':'3.64.0','success':True,'message':'Clone da atividade atualizado','dados':dados})
                 status,modelo=estado.subir_modelo(body,'atualizar')
                 if status: return self._send(status,modelo)
                 pending=[i for i in estado.items if i['status']=='conflict']
                 if pending and estado.sessao_repo==estado.atividade:
                     estado.sessao_guardada={'sessao_id':estado.sessao,'repo_id':estado.atividade}
                     return self._send(409,{'version':'3.32.0','success':False,'message':'Há '+str(len(pending))+' conflito(s) entre o seu trabalho e o que já foi integrado.',
-                                           'dados':{'sessao_id':estado.sessao,'repo_id':estado.atividade,'conflitos':len(pending)}})
+                                           'dados':{'sessao_id':estado.sessao,'repo_id':estado.atividade,'conflitos':len(pending),
+                                                    **({'avisos_sessao':list(estado.avisos_409)} if estado.avisos_409 else {})}})
                 for dataset,changes in estado.pull_mudancas.items():
                     for identity,feature in changes.items(): estado.features[dataset][identity]=copy.deepcopy(feature)
                 if estado.pull_mudancas: estado.generation+=1
                 estado.pull_mudancas={}; estado.sessao_guardada=None
                 dados={'repo_id':estado.atividade,'sessao_id':estado.sessao}
                 if modelo: dados['modelo']=modelo
+                if callable(estado.ao_atualizar):
+                    ao_atualizar=estado.ao_atualizar; estado.ao_atualizar=None
+                    dados.update(ao_atualizar(estado) or {})
                 if estado.compostas is not None:
                     dados.update(compostas=copy.deepcopy(estado.compostas),compostas_truncado=False,
                                  contagens=copy.deepcopy(estado.contagens))
@@ -874,7 +985,8 @@ class Handler(BaseHTTPRequestHandler):
                      'parent_model_rev':pai,'model_behind':rev<pai}
         if key==('GET','model'):
             extra={'model_rev':revisao['model_rev'],'label':revisao['model_label'],'behind':revisao['model_behind']} if revisao else {}
-            if q.get('known')=='d'*64: return self._send(200,dict({'model':{'digest':'d'*64,'unchanged':True},'required':{}},**extra))
+            if q.get('known')==estado.digest_modelo:
+                return self._send(200,dict({'model':{'digest':estado.digest_modelo,'unchanged':True},'required':{}},**extra))
             return self._send(200,dict({'model':estado.model(),'required':{}},**extra))
         if key==('GET','status'):
             return self._send(200,dict({'repo_id':repo,'generation':estado.generation,'parent_id':estado.lote,'closed':None},**revisao))

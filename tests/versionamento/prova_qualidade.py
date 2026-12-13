@@ -309,7 +309,8 @@ def provar_qualidade(Q,C):
               caminho=='/qualidade/feicao/cobter_massa_dagua_a/'+estado.f1+'?repo_id=repo+1',caminho)
         dados=Q.consultar(client,'cobter_massa_dagua_a',estado.f1,estado.atividade)
         check('consulta normalizada com todas as seções do contrato',
-              set(dados)=={'classe','geocodigo','estado','eventos','fontes','versoes','linhagem','decisoes','avisos'} and
+              set(dados)=={'classe','geocodigo','estado','eventos','fontes','versoes','linhagem','decisoes','avisos',
+                           'modelo_rev'} and
               set(dados['linhagem'])=={'antecessoras','sucessoras'} and dados['estado'] is None,dados)
         # Avisos e as duas datas da confirmação (Desvios, frente SERVIDOR, (f) e conserto (2)).
         com_aviso=Q.normalizar({'avisos':['Versões indisponíveis: fora do ar',' ',None],'estado':{

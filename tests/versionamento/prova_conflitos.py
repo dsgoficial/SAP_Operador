@@ -388,6 +388,11 @@ def mudar_decisao(c):
     check('histórico de decisões: as duas, a mais nova primeiro, em Brasília, com o nome',
           len(linhas)==2 and linhas[0][0]=='03 DEZ 2026 08:00' and linhas[1][0]=='03 DEZ 2026 07:00' and linhas[0][1]=='Sd Teste' and
           linhas[1][3]=='nome da atividade confere com a carta',linhas)
+    # A escolha relida (`result_kind`, na orientação do merge: `ours` é o lote): a primeira
+    # ficou com a minha inteira; a segunda trocou um campo pelo do lote.
+    check('histórico de decisões: a escolha relida pelo result_kind, com o lote como a outra edição no merge',
+          linhas[1][2]=='Minha edição' and linhas[0][2] in (dialog.labels['theirs'],'Resultado editado') and
+          linhas[0][2]!='Minha edição',([l[2] for l in linhas],dialog.labels['theirs']))
     dialog.done(0)
 
 

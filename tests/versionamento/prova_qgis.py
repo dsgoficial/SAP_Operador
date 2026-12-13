@@ -97,6 +97,12 @@ Cenários:
   `espera_finalizar`, `parar_de_esperar`, `recusa_aviso`,
   `sem_sessao_nao_abre_conflitos` e `atualizar_com_a_base` (a integração do
   lote diz "Atualizar com a base", decisão do chefe de 2026-12-07).
+- A recarga dos campos (obra "o motor de versionamento versiona o modelo", fase 2,
+  4.11.0), em `prova_evolucao.py` (o mesmo comando, com o nome do cenário):
+  `recarga_campos` (campo novo na camada aberta, edição pendente que sobrevive,
+  classe nova pelo pacote relido) e `classe_recebida` (P12: a classe cadastrada
+  chega à atividade em curso no Atualizar e carrega; a edição pendente em outra
+  camada sobrevive; o campo novo da camada de apontamento nasce somente leitura).
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
@@ -269,6 +275,12 @@ def main():
     import prova_teto
     import prova_pendencias
     import prova_andamento
+    import prova_evolucao
+    if SCENARIO in prova_evolucao.SCENARIOS:
+        # A recarga dos campos (fase 2 da evolução do modelo): prova_evolucao.py.
+        prova_evolucao.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,
+                                                   qgisApi=qgisApi,servidor_falso=servidor_falso,url=url))
+        return
     if SCENARIO in prova_andamento.SCENARIOS:
         # A operação que continua no servidor (decisão do chefe de 2026-12-06): prova_andamento.py.
         prova_andamento.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,

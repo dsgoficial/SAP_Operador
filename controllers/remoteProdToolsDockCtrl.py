@@ -510,6 +510,11 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             loadedNotelayers = self.qgis.getLayerFromIds(noteLayerIds)
             for layer in loadedNotelayers:
                 note = mapLayerIdNote[layer.id()]
+                # Os dois campos livres ficam na camada: o campo que a subida do modelo
+                # acrescentar depois nasce somente leitura como os outros (4.11.0).
+                from SAP_Operador.modules.versionamento.provider import FREE_FIELDS_PROPERTY
+                layer.setCustomProperty(FREE_FIELDS_PROPERTY, json.dumps(
+                    [note['atributo_justificativa_apontamento'], note['atributo_situacao_correcao']]))
                 self.qgis.setFieldsReadOnly(
                     [layer.id()],
                     [
@@ -981,8 +986,16 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         de conflitos entrega depois): relê as camadas quando atualizou e diz o resultado."""
         answer = answer if isinstance(answer, dict) else {}
         if answer.get('atualizado'):
-            from SAP_Operador.modules.versionamento import painel
-            painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
+            from SAP_Operador.modules.versionamento import painel, evolucao
+            relidas = painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
+            # As camadas que ganharam campo com a subida do modelo (fase 2).
+            campos = evolucao.texto_campos_relidos(relidas)
+            if campos:
+                answer = dict(answer, mensagem='{0} {1}'.format(answer.get('mensagem') or '', campos).strip())
+            # A classe recebida no Atualizar (P12): o menu de aquisição aberto se refaz
+            # com os botões dela, do pacote relido.
+            if answer.get('classesRecebidas') and getattr(self, 'acquisitionMenu', None):
+                self.loadMenu()
         # `avisado`: o operador parou de esperar a barra, que já avisou; `compostasMostradas`:
         # a janela "Composto automaticamente" já disse a mensagem.
         if not answer.get('avisado') and not answer.get('compostasMostradas'):

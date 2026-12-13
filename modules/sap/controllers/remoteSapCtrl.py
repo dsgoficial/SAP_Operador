@@ -279,9 +279,8 @@ class RemoteSapCtrl(SapCtrl):
         a janela "Composto automaticamente" mostra depois que o projeto se limpa. A geometria
         de cada composta sai das camadas abertas AGORA, antes da limpeza, para "aproximar"
         valer depois. Devolve a mensagem do SAP."""
-        response = self.sapApi.httpPostJson(
-            url='{0}/distribuicao/finaliza'.format(self.sapApi.getServer()), postData=data
-        )
+        response = self.postShowingSessionWarnings(
+            '{0}/distribuicao/finaliza'.format(self.sapApi.getServer()), data, self.qgis.getMainWindow())
         body = response.json() or {}
         self.lastFinish = None
         # O Finalizar força a revisão do modelo do clone antes de integrar (resposta P1):
@@ -291,6 +290,15 @@ class RemoteSapCtrl(SapCtrl):
         message = body['message']
         if self.lastFinishModel:
             message = '{0} {1}'.format(message, self.lastFinishModel) if message else self.lastFinishModel
+        # A classe que a ampliação deixou para depois da integração em curso (P12), e a
+        # que o merge aplicado dispensou (`ampliacao.dispensadas`, SAP 3.64.0).
+        for frase in (evolucao.texto_aguardando_sessao(
+                          evolucao.classes_aguardando_sessao_da_resposta(body.get('dados')), quando='finalizar'),
+                      evolucao.texto_dispensadas(body.get('dados'))):
+            if frase:
+                message = '{0} {1}'.format(message, frase) if message else frase
+        # A sessão descartada por superada: decisão a refazer, em destaque.
+        self.showSessionWarnings(body.get('dados'))
         try:
             self.lastFinish = self.composedResult(body, origin='Finalizar', attach=True)
             if self.lastFinish:
@@ -475,9 +483,12 @@ class RemoteSapCtrl(SapCtrl):
         `aceitar_perda` (`aceitarPerda`). Devolve {'atualizado', 'mensagem', 'erro', 'aviso',
         'avisado', 'modeloFrase'}."""
         url = '{0}/versionamento/atividade/{1}/atualizar'.format(self.sapApi.getServer(), self.activityDataModel.getId())
+        # As classes do clone antes do pedido: a que aparece depois chegou pela
+        # ampliação do clone (P12, fase 2), mesmo sem o SAP dizer.
+        antes = self.cloneDatasets()
         while True:
             try:
-                response = self.sapApi.httpPostJson(url=url, postData=evolucao.com_aceite({}, aceitarPerda))
+                response = self.postShowingSessionWarnings(url, evolucao.com_aceite({}, aceitarPerda), parent)
             except VersioningConflict as conflict:
                 pending = {
                     'atualizado': False, 'erro': True,
@@ -510,6 +521,13 @@ class RemoteSapCtrl(SapCtrl):
                 dados = (response.json() or {}).get('dados') or {}
             except ValueError:
                 dados = {}
+            # A sessão descartada ou religada pelo SAP: decisão do operador a refazer,
+            # em destaque, antes de qualquer outra frase.
+            self.showSessionWarnings(dados, parent)
+            # A integração da atividade aberta no lote (SAP 3.64.0): nada se puxou.
+            aberta = evolucao.sessao_aberta_da_resposta(dados)
+            if aberta:
+                return self.openMergeAnswer(dados, aberta, parent, onSettled)
             answer = {
                 'atualizado': True, 'erro': False, 'dados': dados,
                 'mensagem': ('Lote atualizado com a base; as camadas da integração foram relidas.' if self.isIntegration() else
@@ -519,6 +537,14 @@ class RemoteSapCtrl(SapCtrl):
             }
             if answer['modeloFrase']:
                 answer['mensagem'] = '{0} {1}'.format(answer['mensagem'], answer['modeloFrase'])
+            # Fase 2 (classe acrescentada, P12): a classe que chegou ao clone relê o pacote,
+            # para "Carregar camadas", os estilos e os menus seguirem o que o gerente
+            # configurou, e a frase diz o que chegou e o que ainda espera.
+            situacao = self.classesSituation(dados, antes)
+            classes = evolucao.texto_situacao_classes(situacao)
+            if classes:
+                answer['mensagem'] = '{0} {1}'.format(answer['mensagem'], classes)
+            answer['classesRecebidas'] = list(situacao.get('chegaram') or [])
             # "Composto automaticamente" (2026-12-11): o que o serviço compôs sem conflito,
             # do SAP (`dados.compostas`) e da sessão aceita; sem nenhuma, a mensagem de sempre.
             # `compostasMostradas` diz a quem recebe a resposta que a janela já a disse.
@@ -531,6 +557,123 @@ class RemoteSapCtrl(SapCtrl):
                 QgsMessageLog.logMessage('Janela das composições não aberta ({0}).'.format(error),
                                          'SAP Versionamento', Qgis.MessageLevel.Warning)
             return answer
+
+    def openMergeAnswer(self, dados, aberta, parent=None, onSettled=None):
+        """O Atualizar com a sessão de merge da atividade aberta no lote (SAP 3.64.0): o SAP
+        não puxou, não subiu o modelo nem ampliou o clone, porque o pull reabriria o mesmo
+        conflito. A resposta é aviso, nunca "atualizado": a frase do SAP diz que o caminho é o
+        Finalizar; as classes que esperam não chegam a este clone. Com a sessão ainda sem
+        decisão, o painel de conflitos abre nela, que mora no LOTE (`sessao_aberta.repo_id`),
+        e o painel aceito diz para finalizar."""
+        partes = [evolucao.texto_sessao_aberta(aberta),
+                  evolucao.texto_aguardando_sessao(evolucao.classes_aguardando_sessao_da_resposta(dados), merge=True)]
+        answer = {'atualizado': False, 'erro': False, 'aviso': True, 'dados': dados, 'sessaoAberta': aberta}
+        if not aberta.get('decidida'):
+            decidido = {'atualizado': False, 'erro': False,
+                        'mensagem': 'Decisões gravadas. Finalize a atividade para aplicar a integração.'}
+            try:
+                opened = self.resolveVersioningConflict(
+                    {'dados': {'sessao_id': aberta.get('sessao_id'), 'repo_id': aberta.get('repo_id')}}, parent,
+                    action='Finalizar', onAccepted=lambda: self._settled(decidido, onSettled))
+            except Exception as error:
+                from qgis.core import QgsMessageLog, Qgis
+                QgsMessageLog.logMessage('Painel de conflitos da sessão aberta no lote não abriu ({0}).'.format(error),
+                                         'SAP Versionamento', Qgis.MessageLevel.Warning)
+                opened = False
+            if opened:
+                answer['emConflito'] = True
+                partes.append('A sessão está no painel de conflitos, à direita do mapa: decida os conflitos e clique em '
+                              'Finalizar.')
+        answer['mensagem'] = ' '.join(p for p in partes if p)
+        return answer
+
+    @staticmethod
+    def refusalData(error):
+        """Os `dados` de uma recusa do SAP: o do 409 com sessão (`VersioningConflict`, o
+        corpo inteiro em `answer`) ou o da `SapHttpError`. {} sem nenhum."""
+        answer = getattr(error, 'answer', None)
+        if isinstance(answer, dict):
+            return answer.get('dados') if isinstance(answer.get('dados'), dict) else answer
+        dados = getattr(error, 'dados', None)
+        return dados if isinstance(dados, dict) else {}
+
+    def postShowingSessionWarnings(self, url, data, parent=None):
+        """O POST do Atualizar e do Finalizar. O aviso de decidir de novo (`avisos_sessao`)
+        também vem no 409 do mesmo pedido, quando o pull que segue o descarte reabre o
+        conflito (SAP 3.64.0, `comAvisosDaSessao`): a caixa sai antes do painel de conflitos
+        que a recusa abre."""
+        try:
+            return self.sapApi.httpPostJson(url=url, postData=data)
+        except Exception as error:
+            self.showSessionWarnings(self.refusalData(error), parent)
+            raise
+
+    def showSessionWarnings(self, dados, parent=None):
+        """Mostra em destaque (caixa de aviso própria) as sessões que o SAP descartou ou
+        religou (`avisos_sessao` e os `avisos` da `sessao_aberta`): a decisão gravada nelas
+        pode precisar ser refeita. Devolve o texto mostrado, ou ''."""
+        texto = evolucao.texto_avisos_sessao(evolucao.avisos_sessao_da_resposta(dados))
+        if texto:
+            self.showWarningMessageBox(parent or self.qgis.getMainWindow(), evolucao.TITULO_AVISOS_SESSAO, texto)
+        return texto
+
+    def refreshActivityPackage(self):
+        """Relê o pacote da atividade aberta (`/distribuicao/verifica`) sem refazer o painel:
+        as camadas da subfase, os estilos e os menus que o gerente configurou depois do
+        início passam a valer em "Carregar camadas". Só quando o SAP devolve a MESMA
+        atividade; devolve True quando releu."""
+        try:
+            current = self.activityDataModel.getId()
+            response = self.sapApi.getActivity()
+            data = (response or {}).get('dados') or {}
+            if not data or str((data.get('atividade') or {}).get('id')) != str(current):
+                return False
+            self.setupActivityDataModel(response)
+            return True
+        except Exception as error:
+            from qgis.core import QgsMessageLog, Qgis
+            QgsMessageLog.logMessage('Pacote da atividade não relido depois da subida do modelo ({0}).'.format(error),
+                                     'SAP Versionamento', Qgis.MessageLevel.Warning)
+            return False
+
+    def classesSituation(self, dados, antes):
+        """A situação das classes novas depois do Atualizar (`evolucao.situacao_classes`):
+        as que chegaram ao clone (a lista do SAP, ou os datasets que apareceram), as
+        cadastradas que esperam o lote e as que não são camada da subfase. Relê o pacote
+        quando há classe a dizer; {} sem nada."""
+        modelo = evolucao.modelo_da_resposta(dados) or {}
+        novas = evolucao.classes_novas(modelo.get('relatorio'))
+        recebidas = evolucao.classes_recebidas_da_resposta(dados)
+        aReceber = evolucao.classes_aguardando_da_resposta(dados)
+        # A ampliação que esperou a integração em curso terminar (3.64.0, `aguardando_sessao`).
+        aSessao = evolucao.classes_aguardando_sessao_da_resposta(dados)
+        depois = self.cloneDatasets() if antes is not None or novas or recebidas or aReceber else None
+        apareceram = antes is not None and depois is not None and any(
+            not evolucao._no_clone(str(nome), antes) for nome in depois)
+        if not (novas or recebidas or aReceber or apareceram):
+            return {'esperam_sessao': aSessao} if aSessao else {}
+        self.refreshActivityPackage()
+        try:
+            camadas = self.activityDataModel.getLayers()
+        except Exception:
+            camadas = []
+        return evolucao.situacao_classes(novas, camadas, antes, depois, recebidas, aReceber, aSessao)
+
+    def cloneDatasets(self):
+        """Os datasets do clone da atividade (`GET /repos/{repo}/datasets` pelo repasse, pela
+        conexão que as camadas abriram), ou None sem leitura."""
+        try:
+            from SAP_Operador.modules.versionamento import camadas, provider as versioning
+            versionamento = self.activityDataModel.getVersioning() or {}
+            connection = versioning.connection_for(camadas.base(versionamento, self.sapApi.getServer()))
+            if connection is None or not versionamento.get('repo_id'):
+                return None
+            answer = connection.client.request('/repos/{0}/datasets'.format(versionamento['repo_id']))
+            return [d.get('name') for d in (answer or {}).get('datasets') or [] if isinstance(d, dict)]
+        except Exception as error:
+            from qgis.core import QgsMessageLog, Qgis
+            QgsMessageLog.logMessage('Classes do clone não lidas ({0}).'.format(error), 'SAP Versionamento', Qgis.MessageLevel.Warning)
+            return None
 
     @staticmethod
     def _settled(answer, onSettled):
