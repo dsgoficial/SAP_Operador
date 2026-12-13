@@ -46,12 +46,31 @@ pacote não se relê depois da subida).
   409 do Atualizar e do Finalizar, a frase do SAP marcada por `frase_do_sap` e a escolha
   relida do histórico de decisões na orientação da sessão; ver a docstring da função.
   Degradações: `avisos409`, `chave` e `lados`.
+
+- `perda_atualizar` (fase 3, roteiro declarado, 4.12.0): a subida que troca o domínio
+  de `tipo_massa_dagua` e tira `observacao` perde edição não integrada; o operador
+  não aceita (nada muda, a medida e a saída), aceita no diálogo real (a medida por
+  classe ANTES, o motivo curto recusado), e a camada com edição pendente fica no
+  modelo de antes, recusa salvar a edição no campo de domínio trocado e a feição
+  desenhada, salva a outra no estado do modelo novo e segue o modelo depois de
+  descartar e recarregar. Degradações: `dominio`, `guarda`, `medida`, `recibo` e
+  `cabeca`.
+
+- `perda_dominio` (fase 3): só a troca de domínio, com os códigos que se repetem nos
+  dois domínios; a edição pendente do tipo não se grava no domínio novo (a 4.11.0 a
+  gravava em silêncio, com outro significado). Degradação: `dominio`.
+
+- `perda_finalizar` (fase 3): a recusa `script_invalid` com as pendências `todo` no
+  Atualizar; o Finalizar com perda não aceita (aviso, nada muda, a atividade segue) e
+  aceita com a medida que mudou na aplicação (o diálogo reabre com a medida nova).
+  Degradações: `roteiro` e `remedir`.
 """
 import copy
 import os
 from types import SimpleNamespace
 
-SCENARIOS=('recarga_campos','classe_recebida','campo_virtual','merge_aberto','decidir_de_novo')
+SCENARIOS=('recarga_campos','classe_recebida','campo_virtual','merge_aberto','decidir_de_novo',
+           'perda_atualizar','perda_dominio','perda_finalizar','perda_base')
 
 COBTER='cobter_massa_dagua_a'
 NOVA='infra_nova_p'
@@ -124,6 +143,47 @@ def degradar(nome):
         from SAP_Operador.modules.versionamento.conflitos import dialogo
         original=dialogo.decision_choice
         dialogo.decision_choice=lambda decision,item_sides=None,labels=None:original(decision,None,labels)
+    elif nome=='dominio':
+        versioning.field_domain=lambda rules,name:None
+    elif nome=='guarda':
+        versioning.DsgVersioningProvider._stuck=property(lambda self:None,lambda self,valor:None)
+    elif nome=='medida':
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao.texto_perda_nao_aceita=lambda dados=None,acao='Atualizar':evolucao.PERDA_NAO_ACEITA
+    elif nome=='recibo':
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao.texto_perda_aceita=lambda relatorio,recibo=None,motivo=None:''
+    elif nome=='cabeca':
+        from SAP_Operador.modules.versionamento import evolucao
+        # O cabeçalho da 4.11.0: sem "Nada mudou ainda" e sem a medida que mudou.
+        evolucao.texto_perdas=lambda total,mostradas,acao='Atualizar',por_classe=False,gerente=False,mudou=False:\
+            str(total)+' valores de edições não integradas se perdem na revisão nova do modelo.'
+    elif nome=='roteiro':
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao._detalhe_roteiro=lambda codigo,dados:''
+    elif nome=='amostra':
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao.amostra_da_recusa=lambda dados:[]
+    elif nome=='soma':
+        from SAP_Operador.modules.versionamento import evolucao
+        # A entrega de 2026-12-13: a classe e a amostra do 409 lidas como a perda do aceite.
+        original=evolucao.medida_do_aceite
+        def medida(fonte):
+            m=original(fonte)
+            if isinstance(fonte,dict) and isinstance(fonte.get('perdas'),list) and 'losses' not in fonte:
+                m['por_classe']=evolucao._contagem_por_classe(fonte['perdas'])
+                m['amostra']=evolucao.amostra_da_recusa(fonte)
+            return m
+        evolucao.medida_do_aceite=medida
+    elif nome=='regra':
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao.avisos_de_regra=lambda fonte:[]
+    elif nome=='base':
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao.texto_perda_da_base=lambda base,gerente=False:''
+    elif nome=='remedir':
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao.medida_da_perda=lambda dados:(0,[])
     elif nome=='chegada':
         from SAP_Operador.modules.versionamento import evolucao
         RemoteSapCtrl.cloneDatasets=lambda self:None
@@ -699,3 +759,384 @@ def decidir_de_novo(c):
     c.check('o histórico de decisões mostra a escolha relida na coluna Escolha',
             historico.table.item(0,2).text()=='Minha edição',historico.table.item(0,2).text())
     historico.done(0)
+
+
+# Fase 3 (roteiro declarado) -----------------------------------------------------------
+
+OBS='observacao'
+TIPO='tipo_massa_dagua'
+DOMINIO_NOVO='tipo_massa_dagua_v2'
+MOTIVO='  O roteiro da EDGV 0.21.0 troca o domínio do tipo e tira a observação  '
+
+
+def _dialogo_real(painel_mod,visto,motivos):
+    """Troca `LossDialog.exec` por um que, já aberto (QTimer no laço do diálogo), lê o
+    cabeçalho e a tabela, tenta o motivo curto e aceita com o seguinte de `motivos` (None:
+    clica "Não aceitar"). Devolve a função que desfaz a troca."""
+    from qgis.PyQt import QtWidgets
+    from qgis.PyQt.QtCore import QTimer
+    original=painel_mod.LossDialog.exec
+
+    def exec_(dialog):
+        def agir():
+            visto.append({'cabeca':dialog.findChild(QtWidgets.QLabel,'modelLossHeader').text(),
+                          'colunas':[dialog.table.horizontalHeaderItem(i).text() for i in range(dialog.table.columnCount())],
+                          'tabela':[[dialog.table.item(r,col).text() if dialog.table.item(r,col) else ''
+                                     for col in range(dialog.table.columnCount())] for r in range(dialog.table.rowCount())],
+                          'amostra':[[dialog.sample.item(r,col).text() if dialog.sample.item(r,col) else ''
+                                      for col in range(dialog.sample.columnCount())] for r in range(dialog.sample.rowCount())]
+                                     if getattr(dialog,'sample',None) is not None and not dialog.sample.isHidden() else [],
+                          'legenda':dialog.sampleLabel.text() if getattr(dialog,'sampleLabel',None) is not None else '',
+                          'base':dialog.baseInfo.text() if getattr(dialog,'baseInfo',None) is not None and not dialog.baseInfo.isHidden() else ''})
+            motivo=motivos.pop(0) if motivos else None
+            if motivo is None:
+                next(b for b in dialog.findChildren(QtWidgets.QPushButton) if b.objectName()=='modelLossReject').click()
+                return
+            dialog.reason.setPlainText('curto'); dialog.acceptButton.click()
+            visto[-1]['curto']=(dialog.isVisible(),not dialog.problem.isHidden(),dialog.problem.text())
+            dialog.reason.setPlainText(motivo); dialog.acceptButton.click()
+        QTimer.singleShot(0,agir)
+        return original(dialog)
+    painel_mod.LossDialog.exec=exec_
+    return lambda:setattr(painel_mod.LossDialog,'exec',original)
+
+
+def perda_atualizar(c):
+    """A subida do modelo com perda no "Atualizar com o lote antes" (o caminho que não recusa
+    buffer). A revisão r2 troca o domínio de `tipo_massa_dagua` (1 vai a 9999, 2 vai a 20) e
+    tira `observacao`, e perde 2 valores de edição não integrada. Confere: (1) não aceitar
+    não muda nada, e a frase diz a medida por classe e a saída (a atividade segue em execução
+    no modelo de antes); (2) o diálogo REAL mostra a medida por classe antes, recusa o motivo
+    curto sem fechar e aceita o bom; o pedido se repete com `aceitar_perda` e a frase diz a
+    perda por classe, o motivo e o recibo; (3) a camada com edição pendente fica no modelo de
+    antes, também pela troca de domínio; (4) o salvamento recusa, antes de enviar, a edição no
+    campo de domínio trocado; desfeita ela, salva a outra com o estado do modelo novo (o
+    servidor falso recusa campo a mais ou a menos, como o codec do motor); (5) a feição
+    desenhada na camada parada não se salva; (6) descartadas as edições, a recarga segue o
+    modelo novo (sem `observacao`, o mapa do domínio novo, o valor regravado). Reprova a
+    4.11.0 e as degradações `dominio`, `guarda`, `medida`, `recibo`, `cabeca` e `amostra`."""
+    from qgis.core import QgsGeometry,QgsVectorLayerUtils,QgsPointXY
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado; sap=c.sap
+    e.campos_estritos=True
+    # r1 já tem `observacao` (o campo que a r2 tira).
+    e.acrescentar_campo(COBTER,{'name':OBS,'kind':'text','nullable':True},'antiga')
+    c.ctrl.sapActivity=sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    layer=camada(c.project,COBTER)
+    c.check('camada aberta com observacao e o domínio de antes (1 e 2)',
+            layer is not None and OBS in layer.fields().names() and {'1','2'}<=set(mapa(layer,TIPO) or []),
+            None if layer is None else (layer.fields().names(),mapa(layer,TIPO)))
+    indice_nome=layer.fields().indexOf('nome'); indice_tipo=layer.fields().indexOf(TIPO)
+    fid1=fid_de(layer,e.f1); fid3=fid_de(layer,e.f3)
+    # Edição não salva: o nome de f3 (campo que a r2 não toca) e, por último, o tipo de f1
+    # (o campo cujo domínio a r2 troca: o 2 de antes, Represa, viraria outro valor).
+    c.check('edição começa',layer.startEditing())
+    c.check('nome de f3 no buffer',layer.changeAttributeValue(fid3,indice_nome,'Lago C pendente'))
+    c.check('tipo de f1 no buffer',layer.changeAttributeValue(fid1,indice_tipo,2))
+    e.rev_lote=2; e.rev_base=2
+    e.mudancas_modelo=[
+        {'kind':'domain_swapped','class':COBTER,'field':TIPO,'domain':DOMINIO_NOVO,'code':None,'destructive':True,'step':0},
+        {'kind':'field_removed','class':COBTER,'field':OBS,'domain':None,'code':None,'destructive':True,'step':1}]
+    e.passos_modelo=[{'index':0,'op':'swap_domain','rows_rewritten':3,'losses':1,'unintegrated_losses':1},
+                     {'index':1,'op':'remove_field','rows_rewritten':3,'losses':1,'unintegrated_losses':1}]
+    e.perdas_modelo=[{'class':COBTER,'dsg_id':e.f1,'step':0,'field':TIPO,'before':'1','after':'9999','unintegrated':True},
+                     {'class':COBTER,'dsg_id':e.f3,'step':1,'field':OBS,'before':'"antiga"','after':None,'unintegrated':True}]
+
+    def subir(est):
+        est.trocar_dominio(COBTER,TIPO,DOMINIO_NOVO,[{'code':20,'label':'Represa (20)'},{'code':9999,'label':'A SER PREENCHIDO (9999)'}],
+                           {'1':9999,'2':20})
+        est.retirar_campo(COBTER,OBS)
+    e.ao_subir=subir
+    # (1) Não aceitar.
+    vistos=[]
+    painel_mod.set_loss_decider(lambda dados,acao:(vistos.append((copy.deepcopy(dados),acao)),None)[1])
+    pedidos=len(e.atualizacoes); antes=len(c.log['mensagens'])
+    try:
+        resposta=c.ctrl.settleUpdate(sap.updateVersionedActivity(None,onSettled=c.ctrl.settleUpdate))
+    finally:
+        painel_mod.set_loss_decider(None)
+    texto=resposta.get('mensagem') or ''
+    caixas=[m for m in c.log['mensagens'][antes:] if m['tipo']=='warning']
+    c.check('não aceitar: nada muda, e a frase diz a medida por classe e a saída, em caixa de aviso',
+            not resposta.get('atualizado') and resposta.get('aviso') and not resposta.get('erro') and e.rev_clone==1 and
+            not e.aceites and len(e.atualizacoes)==pedidos+1 and texto.startswith('Perda não aceita') and
+            '(perderia 2 valores: '+COBTER+': 2)' in texto and 'segue em execução no modelo de antes' in texto and
+            any(texto in m['texto'] for m in caixas) and len(vistos)==1 and vistos[0][1]=='Atualizar',
+            (texto,e.rev_clone,e.aceites,caixas,vistos))
+    buffer=layer.editBuffer()
+    mudadas=buffer.changedAttributeValues() if buffer is not None else {}
+    c.check('não aceitar: a camada segue no modelo de antes, editável, com as duas edições no buffer',
+            OBS in layer.fields().names() and layer.isEditable() and mudadas.get(fid3,{}).get(indice_nome)=='Lago C pendente' and
+            mudadas.get(fid1,{}).get(indice_tipo)==2,({k:dict(v) for k,v in mudadas.items()},layer.fields().names()))
+    # (2) Aceitar no diálogo real.
+    visto=[]
+    desfazer=_dialogo_real(painel_mod,visto,[MOTIVO])
+    antes=len(c.log['mensagens'])
+    try:
+        resposta=c.ctrl.settleUpdate(sap.updateVersionedActivity(None,onSettled=c.ctrl.settleUpdate))
+    finally:
+        desfazer()
+    texto=resposta.get('mensagem') or ''
+    cabeca=visto[0]['cabeca'] if visto else ''
+    c.check('o diálogo real mostra a medida por classe ANTES: nada mudou ainda, duas colunas, a classe e o total',
+            len(visto)==1 and cabeca.startswith('Nada mudou ainda.') and '2 valores de edições não integradas se perdem' in cabeca and
+            'visível ao gerente' in cabeca and visto[0]['colunas']==['Classe','Valores que se perdem'] and
+            visto[0]['tabela']==[[COBTER,'2']],visto)
+    # SAP 3.65.0: a amostra (`dados.amostra`, nos nomes do SAP) valor a valor, abaixo da medida.
+    c.check('o diálogo mostra a amostra das linhas do SAP: a feição, o campo, o antes, o depois e a edição não integrada',
+            bool(visto) and sorted(visto[0].get('amostra') or [])==sorted([[COBTER,str(e.f1),TIPO,'1','9999','não integrada'],
+                                                                         [COBTER,str(e.f3),OBS,'antiga','(sem valor)','não integrada']]) and
+            visto[0].get('legenda')=='Amostra: 2 valores, com o antes e o depois.',visto[0] if visto else None)
+    c.check('o motivo curto é recusado sem fechar o diálogo',
+            bool(visto) and visto[0].get('curto',(False,False))[:2]==(True,True) and 'pelo menos 10' in visto[0]['curto'][2],
+            visto[0].get('curto') if visto else None)
+    c.check('aceita: o pedido se repete com aceitar_perda e o motivo aparado, e o clone sobe',
+            e.aceites==[{'origem':'atualizar','aceitar_perda':{'motivo':MOTIVO.strip()}}] and e.rev_clone==2 and
+            resposta.get('atualizado'),(e.aceites,e.rev_clone,resposta))
+    c.check('a frase diz a subida, as mudanças pelo nome, a perda por classe, o motivo e o recibo',
+            'O modelo do clone da atividade subiu de r1 para r2' in texto and
+            '1 campo com domínio trocado e 1 campo retirado' in texto and
+            'Perda aceita: 2 valores ('+COBTER+': 2), com o motivo "'+MOTIVO.strip()+'".' in texto and
+            'Recibo: atualização do modelo nº '+str(e.atualizacao_seq) in texto,texto)
+    # (3) A camada com edição pendente fica no modelo de antes, também pela troca de domínio.
+    relato=layer.dataProvider().model_refresh or {}
+    c.check('a camada com edição pendente fica no modelo de antes e a mensagem diz o domínio trocado e o campo tirado',
+            OBS in layer.fields().names() and relato.get('recusa') and 'trocou o domínio de '+TIPO in texto and
+            'tirou '+OBS in texto and TIPO in (relato.get('dominio') or []),(relato,texto))
+    # (4) O salvamento recusa a edição no campo de domínio trocado, antes de enviar.
+    salvos=len(e.saves)
+    ok=layer.commitChanges(False)
+    recusa=str(getattr(layer.dataProvider(),'_refusal',None) or '')+' '+' '.join(layer.commitErrors())
+    mudadas=layer.editBuffer().changedAttributeValues() if layer.editBuffer() else {}
+    c.check('o salvamento recusa a edição no campo de domínio trocado: nada vai ao serviço e o buffer fica',
+            not ok and len(e.saves)==salvos and 'edição em '+TIPO in recusa and 'não se salva' in recusa and
+            mudadas.get(fid1,{}).get(indice_tipo)==2 and mudadas.get(fid3,{}).get(indice_nome)=='Lago C pendente',
+            (ok,recusa[:600],{k:dict(v) for k,v in mudadas.items()}))
+    layer.undoStack().undo()
+    ok=layer.commitChanges(False)
+    gravada=(e.features[COBTER].get(e.f3) or {}).get('properties')
+    c.check('desfeita a edição do campo afetado, a outra se salva no estado do modelo novo (sem observacao, o tipo regravado)',
+            ok and len(e.saves)==salvos+1 and gravada=={'nome':'Lago C pendente',TIPO:20,'subfase_id':7},
+            (ok,layer.commitErrors(),gravada))
+    # (5) A feição desenhada na camada parada não se salva.
+    nova=QgsVectorLayerUtils.createFeature(layer,QgsGeometry.fromPolygonXY([[QgsPointXY(-50.95,-29.99),QgsPointXY(-50.94,-29.99),
+                                                                             QgsPointXY(-50.94,-29.98),QgsPointXY(-50.95,-29.99)]]),
+                                         {indice_nome:'Lago desenhado na camada parada'})
+    layer.addFeature(nova)
+    ok=layer.commitChanges(False)
+    recusa=str(getattr(layer.dataProvider(),'_refusal',None) or '')+' '+' '.join(layer.commitErrors())
+    c.check('a feição desenhada na camada parada no modelo de antes não se salva, e a frase diz como seguir',
+            not ok and len(e.saves)==salvos+1 and 'outra lista de campos' in recusa and 'recarregue a camada' in recusa,
+            (ok,recusa[:600]))
+    # (6) Descartar e recarregar: a camada segue o modelo novo.
+    layer.rollBack()
+    relidas=painel_mod.reload_layers([layer])
+    f1=layer.getFeature(fid_de(layer,e.f1))
+    c.check('descartadas as edições, a recarga segue o modelo novo: sem observacao, o mapa do domínio novo e o valor regravado',
+            OBS not in layer.fields().names() and '20' in (mapa(layer,TIPO) or []) and '2' not in (mapa(layer,TIPO) or []) and
+            f1.attribute(TIPO)==9999 and not (relidas.get(COBTER) or {}).get('recusa'),
+            (layer.fields().names(),mapa(layer,TIPO),f1.attribute(TIPO),relidas))
+    c.log['perda']={'relato':relato,'aceites':e.aceites,'recibo':e.atualizacao_seq}
+
+
+def perda_dominio(c):
+    """Só a troca de domínio (`swap_domain`), sem campo que saia, com os códigos que se
+    repetem nos dois domínios (como o booleano e o tipo_limite_legal do exemplo 1 do
+    contrato): Lago (1) e Represa (2) passam a Lagoa (1), Açude (2) e A SER PREENCHIDO
+    (9999), pelo mapa 1 para 9999 e 2 para 1. O operador pôs Represa (2) em f1 sem salvar.
+    Na 4.11.0 a camada refazia os campos com o buffer, e o salvamento só perguntava a
+    sobreposição (o serviço mudou o tipo de f1 de 1 para 9999) sem dizer que o domínio
+    trocou: "manter o meu", a escolha de quem editou, gravava o 2, que no domínio novo é
+    Açude. Confere que a camada fica no modelo de antes, que o salvamento recusa a edição
+    do tipo antes de enviar e antes de perguntar a sobreposição (nada vai ao serviço) e
+    que, descartada, a recarga segue o domínio novo. Reprova a 4.11.0 e a degradação
+    `dominio`. A tela de sobreposição é modal: aqui quem decide é a prova (manter o meu),
+    e cada pergunta fica registrada."""
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    from SAP_Operador.modules.versionamento import provider as versioning
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado; sap=c.sap
+    perguntas=[]
+    versioning.set_overlap_decider(lambda title,found:(perguntas.append([(i['field'],i['base'],i['server'],i['mine']) for i in found]),
+                                                       versioning.OVERLAP_KEEP_MINE)[1])
+    e.campos_estritos=True
+    c.ctrl.sapActivity=sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    layer=camada(c.project,COBTER)
+    indice_tipo=layer.fields().indexOf(TIPO); fid1=fid_de(layer,e.f1)
+    c.check('edição começa',layer.startEditing())
+    c.check('Represa (2) em f1 no buffer',layer.changeAttributeValue(fid1,indice_tipo,2))
+    e.rev_lote=2; e.rev_base=2
+    e.mudancas_modelo=[{'kind':'domain_swapped','class':COBTER,'field':TIPO,'domain':DOMINIO_NOVO,'code':None,'destructive':True,'step':0}]
+    e.ao_subir=lambda est:est.trocar_dominio(COBTER,TIPO,DOMINIO_NOVO,[{'code':1,'label':'Lagoa (1)'},{'code':2,'label':'Açude (2)'},
+                                                                      {'code':9999,'label':'A SER PREENCHIDO (9999)'}],{'1':9999,'2':1})
+    resposta=c.ctrl.settleUpdate(sap.updateVersionedActivity(None,onSettled=c.ctrl.settleUpdate))
+    texto=resposta.get('mensagem') or ''
+    c.check('o clone sobe e a camada com a edição pendente fica no modelo de antes pela troca de domínio',
+            resposta.get('atualizado') and e.rev_clone==2 and 'trocou o domínio de '+TIPO in texto and
+            '9999' not in (mapa(layer,TIPO) or []),(texto,mapa(layer,TIPO)))
+    salvos=len(e.saves)
+    ok=layer.commitChanges(False)
+    gravado=((e.features[COBTER].get(e.f1) or {}).get('properties') or {}).get(TIPO)
+    recusa=str(getattr(layer.dataProvider(),'_refusal',None) or '')
+    c.check('o 2 de antes (Represa) não se grava no domínio novo (onde é Açude): o salvamento recusa antes de enviar',
+            not ok and len(e.saves)==salvos and gravado==9999 and 'edição em '+TIPO in recusa and not perguntas,
+            (ok,len(e.saves)-salvos,gravado,recusa[:400],perguntas))
+    c.log['sobreposicao']=perguntas
+    layer.rollBack()
+    painel_mod.reload_layers([layer])
+    c.check('descartada a edição, a recarga segue o domínio novo',
+            '9999' in (mapa(layer,TIPO) or []) and layer.getFeature(fid_de(layer,e.f1)).attribute(TIPO)==9999,
+            (mapa(layer,TIPO),layer.getFeature(fid_de(layer,e.f1)).attribute(TIPO)))
+
+
+def perda_finalizar(c):
+    """(1) A recusa `script_invalid` no Atualizar diz as pendências `todo` (o passo, o alvo e
+    o texto), com o código. (2) O Finalizar com perda não aceita: aviso (não erro), nada
+    muda, a frase diz a medida e que a atividade segue em execução, e o Finalizar seguinte é
+    possível. (3) Aceita, a aplicação mede outra perda (o clone mudou entre a medida e o
+    aceite): o diálogo reabre com a medida nova e o aviso de que ela mudou, e o aceite novo
+    passa; a mensagem diz a perda por classe, o motivo e o recibo. Reprova a 4.11.0 e as
+    degradações `roteiro` e `remedir`."""
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    from SAP_Operador.modules.sap.api.sapHttp import avisoDoVersionamento
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado; sap=c.sap
+    c.ctrl.sapActivity=sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    e.items=[]
+    # (1) script_invalid com os todo, no Atualizar.
+    e.recusa_modelo='script_invalid'; e.recusa_frase='O roteiro tem pendência (script_invalid)'
+    e.recusa_detalhe={'todo':[{'step':0,'op':'swap_domain','classes':['edgv.infra_ferrovia_l'],'field':'limite_legal',
+                               'todo':'decida para onde vai o Sim (1)'}]}
+    antes=len(c.log['mensagens'])
+    resposta=c.ctrl.settleUpdate(sap.updateVersionedActivity(None,onSettled=c.ctrl.settleUpdate))
+    e.recusa_modelo=None; e.recusa_frase=None; e.recusa_detalhe=None
+    texto=resposta.get('mensagem') or ''
+    c.check('script_invalid no Atualizar: as pendências todo com o passo, o alvo e o texto, e o código',
+            not resposta.get('atualizado') and
+            'pendências: passo 0 (troca de domínio em edgv.infra_ferrovia_l.limite_legal): decida para onde vai o Sim (1)' in texto and
+            texto.rstrip().endswith('[script_invalid]'),texto)
+    # (2) O Finalizar com perda não aceita.
+    e.rev_lote=2
+    e.perdas_modelo=[{'class':COBTER,'dsg_id':e.f1,'step':0,'field':TIPO,'before':'1','after':'9999','unintegrated':True}]
+    e.perdas_na_aplicacao=[{'class':COBTER,'dsg_id':e.f1,'step':0,'field':TIPO,'before':'1','after':'9999','unintegrated':True},
+                           {'class':'aux_revisao_p','dsg_id':e.p1,'step':0,'field':'descricao','before':'"x"','after':None,
+                            'unintegrated':True}]
+    dados={'atividade_id':101,'sem_correcao':False}
+    vistos=[]
+    painel_mod.set_loss_decider(lambda d,acao:(vistos.append((copy.deepcopy(d),acao)),None)[1])
+    pedidos=len(e.finalizacoes)
+    try:
+        sap.endActivity(dict(dados)); erro=None
+    except Exception as error:
+        erro=error
+    finally:
+        painel_mod.set_loss_decider(None)
+    texto=str(erro or '')
+    c.check('Finalizar sem aceite: aviso e não erro, nada muda, a medida e a saída',
+            erro is not None and getattr(erro,'codigo',None)=='model_loss_unaccepted' and avisoDoVersionamento(erro)==texto and
+            texto.startswith('Perda não aceita') and '(perderia 1 valor: '+COBTER+': 1)' in texto and
+            'segue em execução no modelo de antes' in texto and '"Finalizar" repete a medida' in texto and
+            e.rev_clone==1 and not e.aceites and len(e.finalizacoes)==pedidos+1 and vistos and vistos[0][1]=='Finalizar',
+            (texto,e.rev_clone,e.aceites,len(e.finalizacoes)-pedidos,vistos))
+    # (3) Aceita; a aplicação mede outra perda, e o diálogo reabre com a medida nova.
+    visto=[]
+    desfazer=_dialogo_real(painel_mod,visto,['Aceito a perda do tipo no lote r2','Aceito as duas perdas medidas de novo'])
+    try:
+        mensagem=sap.endActivity(dict(dados)); erro=None
+    except Exception as error:
+        mensagem=None; erro=error
+    finally:
+        desfazer()
+    c.check('a medida que mudou na aplicação reabre o diálogo com a medida nova e o aviso de que mudou',
+            len(visto)==2 and visto[0]['tabela']==[[COBTER,'1']] and 'A medida mudou' not in visto[0]['cabeca'] and
+            visto[1]['tabela']==[['aux_revisao_p','1'],[COBTER,'1']] and
+            'A medida mudou desde o aceite anterior: 2 valores' in visto[1]['cabeca'],(visto,str(erro)))
+    c.check('o aceite da medida nova passa: o finaliza vai com o segundo motivo e o clone sobe antes de integrar',
+            erro is None and e.aceites==[{'origem':'finalizar','aceitar_perda':{'motivo':'Aceito as duas perdas medidas de novo'}}] and
+            e.rev_clone==2 and len(e.finalizacoes)==pedidos+4,(str(erro),e.aceites,e.rev_clone,len(e.finalizacoes)-pedidos))
+    c.check('a mensagem do Finalizar diz a perda por classe, o motivo e o recibo',
+            'Perda aceita: 2 valores (aux_revisao_p: 1; '+COBTER+': 1), com o motivo "Aceito as duas perdas medidas de novo".' in
+            (mensagem or '') and 'Recibo: atualização do modelo nº '+str(e.atualizacao_seq) in (mensagem or ''),mensagem)
+
+
+FERROVIA='edgv.infra_ferrovia_l'
+MOTIVO_BASE='O roteiro troca o domínio do tipo, e os 2 valores são meus'
+
+
+def perda_base(c):
+    """A perda do aceite contra a já aceita na base (rodada 2, achado 2 da revisão
+    cruzada). A revisão perde 7 valores no clone: 2 de edição não integrada do operador
+    (f1 e f3, `tipo_massa_dagua`) e 5 que vieram da base (3 em cobter, 2 em ferrovia), já
+    aceitos na publicação. (1) Com a forma do SAP 3.65.0 (por classe e na amostra a perda
+    INTEIRA, no total só a não integrada), o diálogo mostra 2 no cabeçalho E na tabela (a
+    classe tirada da amostra filtrada, que cobre o total), a amostra só com as 2 linhas do
+    operador, e os 5 como informação; não aceitar não muda nada. (2) Com a forma da rodada
+    2 (`ja_aceita_na_base`), o mesmo, com quem aceitou na base e quando, em Brasília;
+    aceito, a frase diz a perda aceita (2) e os 5 à parte, sem somar. Reprova a entrega de
+    2026-12-13 (2 no cabeçalho e 5 e 2 na tabela) e as degradações `soma` e `base`. Rodada
+    3: o aviso de regra de topologia da subida (`avisos_de_regra`) vai na frase, como aviso
+    que não bloqueia (degradação `regra`; reprova a entrega da rodada 2)."""
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado; sap=c.sap
+    c.ctrl.sapActivity=sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    e.rev_lote=2; e.rev_base=2
+    e.mudancas_modelo=[{'kind':'domain_swapped','class':COBTER,'field':TIPO,'domain':DOMINIO_NOVO,'code':None,'destructive':True,'step':0}]
+    proprias=[{'class':COBTER,'dsg_id':e.f1,'step':0,'field':TIPO,'before':'1','after':'9999','unintegrated':True},
+              {'class':COBTER,'dsg_id':e.f3,'step':0,'field':TIPO,'before':'1','after':'9999','unintegrated':True}]
+    da_base=([{'class':COBTER,'dsg_id':'base-c'+str(i),'step':0,'field':TIPO,'before':'1','after':'9999','unintegrated':False}
+              for i in range(3)]+
+             [{'class':FERROVIA,'dsg_id':'base-f'+str(i),'step':0,'field':'limite_legal','before':'1','after':'9999','unintegrated':False}
+              for i in range(2)])
+    e.perdas_modelo=proprias+da_base
+    e.ao_subir=lambda est:est.trocar_dominio(COBTER,TIPO,DOMINIO_NOVO,[{'code':20,'label':'Represa (20)'},
+                                                                      {'code':9999,'label':'A SER PREENCHIDO (9999)'}],{'1':9999,'2':20})
+    linhas_do_operador=sorted([[COBTER,str(e.f1),TIPO,'1','9999','não integrada'],[COBTER,str(e.f3),TIPO,'1','9999','não integrada']])
+    # (1) A forma do SAP 3.65.0, e não aceitar.
+    e.forma_perda='3.65.0'
+    visto=[]
+    desfazer=_dialogo_real(painel_mod,visto,[None])
+    try:
+        resposta=c.ctrl.settleUpdate(sap.updateVersionedActivity(None,onSettled=c.ctrl.settleUpdate))
+    finally:
+        desfazer()
+    base_info=lambda: visto[-1].get('base','') if visto else ''
+    c.check('forma da 3.65.0: o cabeçalho e a tabela dizem a MESMA perda do aceite (2), e a amostra só as linhas do operador',
+            len(visto)==1 and visto[0]['cabeca'].startswith('Nada mudou ainda. 2 valores de edições não integradas se perdem') and
+            visto[0]['tabela']==[[COBTER,'2']] and sorted(visto[0].get('amostra') or [])==linhas_do_operador,visto)
+    c.check('forma da 3.65.0: os 5 valores que vieram da base aparecem à parte, como informação, por classe',
+            base_info().startswith('Só para informação: a revisão também perde 5 valores ('+COBTER+': 3; '+FERROVIA+': 2)') and
+            'já foi aceita na publicação do modelo na base' in base_info() and 'não entra neste aceite' in base_info(),base_info())
+    c.check('não aceitar: nada muda, e a frase diz só a perda do aceite',
+            not resposta.get('atualizado') and e.rev_clone==1 and not e.aceites and
+            '(perderia 2 valores: '+COBTER+': 2)' in (resposta.get('mensagem') or ''),(resposta,e.rev_clone))
+    # (2) A forma da rodada 2, e aceitar.
+    e.forma_perda=None
+    e.perda_da_base_aceita={'por':'Cap Publicador','em':'2026-12-12T18:00:00Z','motivo':'Roteiro da EDGV 0.21.0'}
+    # Rodada 3: um aviso de regra de topologia na subida (o motor de hoje manda lista vazia).
+    e.avisos_regra=[{'rule':'R-12','class':COBTER,'field':TIPO,'code':'2',
+                     'message':'a regra R-12 lê o campo tipo_massa_dagua, do qual a revisão tira o código 2'}]
+    visto=[]
+    desfazer=_dialogo_real(painel_mod,visto,[MOTIVO_BASE])
+    try:
+        resposta=c.ctrl.settleUpdate(sap.updateVersionedActivity(None,onSettled=c.ctrl.settleUpdate))
+    finally:
+        desfazer()
+    texto=resposta.get('mensagem') or ''
+    c.check('forma da rodada 2: 2 no cabeçalho e na tabela, a amostra do operador e a base com quem aceitou e quando (Brasília)',
+            len(visto)==1 and '2 valores de edições não integradas se perdem' in visto[0]['cabeca'] and
+            visto[0]['tabela']==[[COBTER,'2']] and sorted(visto[0].get('amostra') or [])==linhas_do_operador and
+            'por Cap Publicador em 12/12/2026 15:00, com o motivo "Roteiro da EDGV 0.21.0"' in base_info(),visto)
+    c.check('aceita: o clone sobe, e a frase diz a perda aceita (2) e os 5 da base à parte, sem somar',
+            resposta.get('atualizado') and e.rev_clone==2 and
+            e.aceites==[{'origem':'atualizar','aceitar_perda':{'motivo':MOTIVO_BASE}}] and
+            'Perda aceita: 2 valores ('+COBTER+': 2), com o motivo "'+MOTIVO_BASE+'".' in texto and
+            'A revisão também perdeu 5 valores que vieram da base' in texto and '7 valores' not in texto,texto)
+    c.check('rodada 3: o aviso de regra de topologia aparece na frase da subida, como aviso que não bloqueia',
+            'Aviso de regra (não bloqueia): a regra R-12 lê o campo tipo_massa_dagua, do qual a revisão tira o código 2 '
+            '(regra R-12; '+COBTER+'.'+TIPO+'; código 2).' in texto,texto)

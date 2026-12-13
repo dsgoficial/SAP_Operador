@@ -316,6 +316,15 @@ class Estado:
                               {'kind':'value_added','class':'cobter_massa_dagua_a','field':'tipo_massa_dagua','destructive':False,'step':None},
                               {'kind':'label_changed','class':'cobter_massa_dagua_a','field':'tipo_massa_dagua','destructive':False,'step':None}]
         self.perdas_modelo=None; self.aceites=[]; self.recusa_modelo=None; self.dado_producao_id=4
+        # Fase 3 (roteiro declarado): `perdas_na_aplicacao` é a medida que a aplicação acha
+        # depois do aceite (a recusa se repete uma vez com ela); `passos_modelo` vai em
+        # `steps` do relatório; `atualizacao_seq` numera as linhas da trilha (a recusada e a
+        # aplicada, cada uma com o seu id, como `versionamento.atualizacao_modelo`);
+        # `recusa_detalhe` troca o detalhe da `recusa_modelo` (o `result` da tarefa);
+        # `campos_estritos` faz o salvamento recusar campo a mais ou a menos, como o codec
+        # do motor (`state.rs`, `field_unknown` e `field_missing`).
+        self.perdas_na_aplicacao=None; self.forma_perda=None; self.perda_da_base_aceita=None; self.avisos_regra=None; self.passos_modelo=[]; self.atualizacao_seq=76; self.recusa_detalhe=None
+        self.campos_estritos=False
         # Fase 2 (atributo e classe acrescentados): o documento do modelo muda com a
         # revisão (`digest_modelo`, os domínios e as regras de campo acrescentados) e a
         # subida do clone (`subir_modelo`) roda `ao_subir`, que acrescenta o campo ou a
@@ -383,23 +392,126 @@ class Estado:
                         'message':'O lote está em r'+str(de)+' e a base em r'+str(para)+': o gerente atualiza o modelo do lote.',
                         'dados':{'modelo_rev':de,'pai_modelo_rev':para}}
         aceite=(body or {}).get('aceitar_perda')
-        if self.perdas_modelo and not aceite:
-            # Como `modelo.recusaComPerda` do SAP 3.63.0: a contagem por classe
-            # (`[{classe, total}]`), porque o relatório recusado não traz as linhas.
-            por_classe={}
-            for perda in self.perdas_modelo: por_classe[perda['class']]=por_classe.get(perda['class'],0)+1
-            return 409,{'version':'3.63.0','success':False,'codigo':'modelo_com_perda',
-                        'message':'A atualização do modelo perde valores de edição não integrada.',
-                        'dados':{'atualizacao_id':77,'perdas':[{'classe':c,'total':n} for c,n in sorted(por_classe.items())],
-                                 'total':len(self.perdas_modelo)}}
-        if aceite: self.aceites.append({'origem':origem,'aceitar_perda':copy.deepcopy(aceite)})
-        relatorio={'from_rev':de,'to_rev':para,'phase':1,'dry_run':False,'changes':copy.deepcopy(self.mudancas_modelo),
-                   'losses':{'total':len(self.perdas_modelo or []),'unintegrated':len(self.perdas_modelo or []),'by_class':{}},
-                   'accepted_loss':aceite,'warnings':[]}
+        if aceite and self.perdas_na_aplicacao is not None:
+            # Fase 3 (regra 7: a perda se confere na aplicação): o clone mudou entre a medida
+            # e o aceite, e a aplicação mede outra perda e recusa de novo, uma vez.
+            medida_aceita={'total':len(self.perdas_modelo or []),
+                           'nao_integradas':len([p for p in self.perdas_modelo or [] if p.get('unintegrated')])}
+            self.perdas_modelo=self.perdas_na_aplicacao; self.perdas_na_aplicacao=None
+            self.atualizacao_seq+=1
+            return self._recusa_com_perda(medida_aceita)
+        # A régua do motor na subida de clone: o aceite só da perda NÃO integrada (as perdas
+        # com `unintegrated` falso são as dos valores que vieram da base, já aceitas lá).
+        todas=list(self.perdas_modelo or [])
+        proprias=[p for p in todas if p.get('unintegrated')]
+        if proprias and not aceite:
+            self.atualizacao_seq+=1
+            return self._recusa_com_perda()
+        if aceite and proprias: self.aceites.append({'origem':origem,'aceitar_perda':copy.deepcopy(aceite)})
+        por_classe={}
+        for perda in todas: por_classe[perda['class']]=por_classe.get(perda['class'],0)+1
+        por_classe_propria={}
+        for perda in proprias: por_classe_propria[perda['class']]=por_classe_propria.get(perda['class'],0)+1
+        # O relatório 3.3 como o motor o devolve (fase 3): `by_class` conta TODAS as perdas
+        # (`script.rs`, `measure`), `unintegrated` só as do clone, `sample` as linhas, e o
+        # `accepted_loss` só se grava com perda não integrada (`upgrade_at`).
+        relatorio={'from_rev':de,'to_rev':para,'phase':3 if todas else 1,'dry_run':False,
+                   'changes':copy.deepcopy(self.mudancas_modelo),'steps':copy.deepcopy(self.passos_modelo),
+                   'losses':{'total':len(todas),'unintegrated':len(proprias),'by_class':por_classe,
+                             'unintegrated_by_class':por_classe_propria,
+                             'sample':[dict(p) for p in sorted(todas,key=self._ordem_perda)][:50]},
+                   # Rodada 3: `avisos_regra` na forma do Rust (`{rule, class, field, code, message}`).
+                   'rules':{'out_of_model':[],'warnings':copy.deepcopy(self.avisos_regra or [])},
+                   'accepted_loss':({'by':USER,'reason':str(aceite.get('motivo') or '').strip(),'at':'2026-12-13T05:10:00Z'}
+                                    if aceite and proprias else None),'warnings':[]}
         self.rev_clone=para
         if callable(self.ao_subir):
             ao_subir=self.ao_subir; self.ao_subir=None; ao_subir(self)
-        return None,{'de':de,'para':para,'rotulo':self.rotulos.get(para),'relatorio':relatorio}
+        self.atualizacao_seq+=1
+        # `perda.avisosDeRegra` do SAP: os nomes em português, o texto vira a mensagem.
+        avisos=[{'regra':w.get('rule'),'classe':w.get('class'),'campo':w.get('field'),'codigo':w.get('code'),
+                 'mensagem':w.get('message')} if isinstance(w,dict) else
+                {'regra':None,'classe':None,'campo':None,'codigo':None,'mensagem':str(w)} for w in self.avisos_regra or []]
+        return None,{'atualizacao_id':self.atualizacao_seq,'de':de,'para':para,'rotulo':self.rotulos.get(para),'relatorio':relatorio,
+                     'avisos_de_regra':avisos}
+
+    @staticmethod
+    def _ordem_perda(p):
+        return (p['class'],str(p.get('dsg_id')),p.get('step') or 0,p.get('field') or '')
+
+    @staticmethod
+    def _contar(perdas):
+        por_classe={}
+        for perda in perdas: por_classe[perda['class']]=por_classe.get(perda['class'],0)+1
+        return [{'classe':c,'total':n} for c,n in sorted(por_classe.items())]
+
+    def _recusa_com_perda(self,medida_aceita=None):
+        """Como `modelo.recusaComPerda` do SAP. `forma_perda` '3.65.0' é a da entrega de
+        2026-12-13 (achado 2 da revisão cruzada): por classe e na amostra a perda INTEIRA, no
+        total só a não integrada. A forma da rodada 2 (o padrão): `total`, `perdas` e
+        `amostra` só da perda não integrada do clone, e a já aceita na base à parte em
+        `ja_aceita_na_base` (`perda_da_base_aceita` diz quem a aceitou na publicação). Com o
+        aceite que não casou com a medida nova, a frase da perda que mudou e `medida_aceita`."""
+        todas=list(self.perdas_modelo or [])
+        proprias=[p for p in todas if p.get('unintegrated')]
+        da_base=[p for p in todas if not p.get('unintegrated')]
+        velha=self.forma_perda=='3.65.0'
+        # A rodada 2 como `perda.daSubida` (a amostra do falso é inteira: a classe é exata).
+        perdas=self._contar(todas if velha else proprias)
+        total=len(proprias)
+        amostra=[{'classe':p['class'],'geocodigo':p.get('dsg_id'),'passo':p.get('step'),'campo':p.get('field'),
+                  'antes':p.get('before'),'depois':p.get('after'),'nao_integrada':bool(p.get('unintegrated'))}
+                 for p in sorted(todas if velha else proprias,key=self._ordem_perda)][:50]
+        if medida_aceita:
+            mensagem=('A perda mudou desde a medida que se aceitou: eram '+str(medida_aceita['total'])+' valor(es) ('+
+                      str(medida_aceita['nao_integradas'])+' não integrado[s]), e agora são '+str(len(todas))+' ('+str(total)+
+                      ' não integrado[s]). Confira a perda nova e, se ela for aceitável, aceite de novo com o motivo. Nada foi alterado.')
+        else:
+            mensagem=('A atualização do modelo deste clone perde '+str(total)+' valor(es) de edição ainda não '
+                      'integrada ('+', '.join(p['classe']+': '+str(p['total']) for p in perdas)+'). Confira a lista '
+                      'e, se a perda for aceitável, repita o pedido com o motivo do aceite (aceitar_perda). Nada foi '
+                      'alterado.')
+        dados={'atualizacao_id':self.atualizacao_seq,'perdas':perdas,'total':total,'amostra':amostra}
+        if not velha:
+            dados['por_classe_parcial']=False
+            dados['ja_aceita_na_base']={'total':len(da_base),'perdas':self._contar(da_base),
+                                        'amostra':[dict(l,nao_integrada=False) for l in
+                                                   [{'classe':p['class'],'geocodigo':p.get('dsg_id'),'passo':p.get('step'),
+                                                     'campo':p.get('field'),'antes':p.get('before'),'depois':p.get('after')}
+                                                    for p in sorted(da_base,key=self._ordem_perda)][:50]],'aceites':[dict({'modelo_rev':self.rev_lote,'rotulo':self.rotulos.get(self.rev_lote),
+                                                                      'total':len(da_base)},**self.perda_da_base_aceita)]
+                                        if da_base and self.perda_da_base_aceita else []}
+        if medida_aceita: dados['medida_aceita']=medida_aceita
+        return 409,{'version':'3.65.0','success':False,'codigo':'modelo_com_perda','message':mensagem,'dados':dados}
+
+    # O roteiro declarado (fase 3): o que a subida faz nas tabelas do clone --------------
+
+    def retirar_campo(self,dataset,nome):
+        """`remove_field`: a coluna sai da classe e das feições, e a regra dela do modelo."""
+        with self.lock:
+            self.specs[dataset]['fields']=[f for f in self.specs[dataset]['fields'] if f['name']!=nome]
+            for feature in self.features[dataset].values(): feature['properties'].pop(nome,None)
+            self.regras_extra.get(dataset,{}).pop(nome,None)
+            self.generation+=1; self._novo_digest()
+
+    def trocar_tipo(self,dataset,nome,kind,converter):
+        """`change_kind`: o tipo do campo e cada valor gravado convertido."""
+        with self.lock:
+            for campo in self.specs[dataset]['fields']:
+                if campo['name']==nome: campo['kind']=kind
+            for feature in self.features[dataset].values():
+                if nome in feature['properties']: feature['properties'][nome]=converter(feature['properties'][nome])
+            self.generation+=1; self._novo_digest()
+
+    def trocar_dominio(self,dataset,campo,dominio,valores,mapa):
+        """`swap_domain`: o campo passa ao domínio novo, e cada código gravado vai pelo mapa."""
+        with self.lock:
+            self.dominios_extra[dominio]=copy.deepcopy(valores)
+            self.regras_extra.setdefault(dataset,{})[campo]={'domain':dominio}
+            for feature in self.features[dataset].values():
+                valor=feature['properties'].get(campo)
+                if valor is not None: feature['properties'][campo]=mapa.get(str(valor),valor)
+            self.generation+=1; self._novo_digest()
 
     def modelo_base(self):
         return {'base':{'repositorio_id':9,'repo_id':'base-falsa','modelo_rev':self.rev_base,'rotulo':self.rotulos.get(self.rev_base),
@@ -629,6 +741,15 @@ class Estado:
                          for feature in body.get('inserts') or []]
         if violations:
             return 409,{'error':'Salvamento recusado.','code':'model_violation','violations':violations}
+        if self.campos_estritos:
+            # Como o codec do motor (`ClassState::from_raw`): todo campo do schema, uma vez, e nenhum outro.
+            nomes={f['name'] for f in self.specs[dataset]['fields']}
+            for feature in (body.get('inserts') or [])+(body.get('updates') or []):
+                dados=set((feature.get('properties') or {}).keys())
+                if dados-nomes:
+                    return 400,{'error':'campo inexistente no schema da classe: '+', '.join(sorted(dados-nomes)),'code':'field_unknown'}
+                if nomes-dados:
+                    return 400,{'error':'campo do schema ausente no estado: '+', '.join(sorted(nomes-dados)),'code':'field_missing'}
         before={}
         for feature in body.get('inserts') or []: before[feature['id']]=None; self.features[dataset][feature['id']]=feature
         for feature in body.get('updates') or []:
@@ -807,8 +928,9 @@ class Handler(BaseHTTPRequestHandler):
                                            'dados':{'codigo_servico':estado.recusa_modelo,
                                                     **({'frase_do_sap':True} if estado.frase_do_sap else {}),
                                                     **({'avisos_sessao':list(estado.avisos_409)} if estado.avisos_409 else {}),
-                                                    'sessions':[{'id':'s-9','mode':'pull','source_id':estado.lote,
-                                                                 'target_id':estado.atividade}]}})
+                                                    **(copy.deepcopy(estado.recusa_detalhe) if estado.recusa_detalhe is not None else
+                                                       {'sessions':[{'id':'s-9','mode':'pull','source_id':estado.lote,
+                                                                     'target_id':estado.atividade}]})}})
                 if estado.merge_aberto is not None:
                     aberto=estado.merge_aberto; classes=list(aberto.get('classes') or [])
                     sid=estado.sessao

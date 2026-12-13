@@ -103,6 +103,11 @@ Cenários:
   classe nova pelo pacote relido) e `classe_recebida` (P12: a classe cadastrada
   chega à atividade em curso no Atualizar e carrega; a edição pendente em outra
   camada sobrevive; o campo novo da camada de apontamento nasce somente leitura).
+  Na fase 3 (roteiro declarado, 4.12.0), no mesmo arquivo: `perda_atualizar` (a
+  perda medida antes, não aceita e aceita no diálogo real, o recibo, a camada com
+  edição pendente parada no modelo de antes e a guarda do salvamento) e
+  `perda_finalizar` (a recusa `script_invalid` com as pendências, o Finalizar sem
+  aceite e com a medida que mudou na aplicação).
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
@@ -1411,7 +1416,9 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
         check('perda aceita: o pedido se repete com aceitar_perda e o motivo aparado, e o clone sobe',
               len(estado.atualizacoes)==asked+2 and estado.rev_clone==3 and
               estado.aceites==[{'origem':'atualizar','aceitar_perda':{'motivo':'valor retirado pela EDGV nova'}}] and
-              'subiu de r2 para r3' in panel.notice.text() and '1 valor perdido ficou no recibo' in panel.notice.text(),
+              'subiu de r2 para r3' in panel.notice.text() and
+              'Perda aceita: 1 valor (cobter_massa_dagua_a: 1), com o motivo "valor retirado pela EDGV nova". Recibo: '
+              'atualização do modelo nº '+str(estado.atualizacao_seq) in panel.notice.text(),
               (estado.aceites,panel.notice.text()))
         dialogo=painel.LossDialog(None,{'atualizacao_id':77,'perdas':estado.perdas_modelo,'total':1})
         dialogo.reason.setPlainText(' curto ')
@@ -1423,11 +1430,13 @@ def conflitos(ctrl,sap,estado,layers,iface,project,qgisApi):
         dialogo.close()
         # Os dados que o 409 trouxe, na forma do SAP 3.63.0 (`modelo.recusaComPerda`: a contagem por classe).
         porClasse=painel.LossDialog(None,vistos[0][0])
+        # 4.12.0 (fase 3): a medida por classe em duas colunas, a classe e o total, e "nada mudou ainda".
         check('diálogo da perda com os dados do 409 do SAP: a classe e a contagem, sem "mostra N de M"',
-              porClasse.table.rowCount()==1 and porClasse.table.item(0,0).text()=='cobter_massa_dagua_a' and
-              porClasse.table.item(0,5).text()=='1 valor perdido na classe' and
-              'por classe' in porClasse.findChild(QtWidgets.QLabel,'modelLossHeader').text(),
-              (vistos[0][0],[porClasse.table.item(0,c).text() for c in range(6)]))
+              porClasse.table.rowCount()==1 and porClasse.table.columnCount()==2 and
+              porClasse.table.item(0,0).text()=='cobter_massa_dagua_a' and porClasse.table.item(0,1).text()=='1' and
+              'por classe' in porClasse.findChild(QtWidgets.QLabel,'modelLossHeader').text() and
+              porClasse.findChild(QtWidgets.QLabel,'modelLossHeader').text().startswith('Nada mudou ainda.'),
+              (vistos[0][0],[porClasse.table.item(0,c).text() for c in range(porClasse.table.columnCount())]))
         porClasse.close()
     finally:
         painel.set_loss_decider(None); estado.perdas_modelo=None

@@ -264,12 +264,21 @@ class RemoteSapCtrl(SapCtrl):
         a recusa `model_loss_unaccepted` (aviso: nada mudou) quando o operador não aceita ou
         quando o SAP recusa de novo um pedido que já levava o aceite."""
         from SAP_Operador.modules.versionamento.painel import ask_loss_acceptance
+        dados = getattr(error, 'dados', None)
+        mudou = False
         if already:
-            raise SapHttpError(str(error), getattr(error, 'status', 409), 'model_loss_unaccepted',
-                               dados=getattr(error, 'dados', None))
-        motivo = ask_loss_acceptance(self.qgis.getMainWindow(), getattr(error, 'dados', None), action)
+            # O pedido já levava o aceite e o SAP mediu de novo na aplicação (regra 7 da
+            # fase 3): com a mesma medida, a recusa é do SAP; com outra (o clone mudou entre
+            # a medida e o aceite), o operador lê a medida nova e decide de novo.
+            anterior = getattr(self, 'lastLossMeasure', None)
+            if anterior is None or evolucao.medida_da_perda(anterior) == evolucao.medida_da_perda(dados):
+                raise SapHttpError(str(error), getattr(error, 'status', 409), 'model_loss_unaccepted', dados=dados)
+            mudou = True
+        self.lastLossMeasure = dados
+        motivo = ask_loss_acceptance(self.qgis.getMainWindow(), dados, action, mudou=mudou)
         if not motivo:
-            raise SapHttpError(evolucao.PERDA_NAO_ACEITA, 409, 'model_loss_unaccepted')
+            # Nada mudou, com a medida e a saída (regra 4): a atividade segue em execução.
+            raise SapHttpError(evolucao.texto_perda_nao_aceita(dados, action), 409, 'model_loss_unaccepted', dados=dados)
         evolucao.corpo_aceite(motivo)
         return motivo
 

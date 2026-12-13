@@ -41,6 +41,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -71,13 +72,20 @@ KINDS_DE_ANTES=('value_added','label_changed','domain_added','allowed_widened','
                 'geometry_changed')
 
 
+OPS_DO_MOTOR=set()
+
+
 def kinds_do_motor(caminho):
     """(kinds, soltos) do `evolution.rs`: os literais que entram no `kind` de `Change`
     (`change`, `f`, `class`, `value`, `field`, `field_change` e os dois `if` que escolhem o
     `kind`), e os literais snake_case com sublinhado fora desses lugares, fora das chaves
     do JSON (`.int("from_rev", ...)`) e das comparações (`kind == "..."`): uma forma nova de
     emitir aparece em `soltos` e reprova, em vez de passar por omissão."""
-    texto=re.sub(r'//[^\n]*','',caminho.read_text(encoding='utf-8'))
+    # Fase 3: os submódulos de `evolution` (a pasta `evolution/` ao lado, como o
+    # `script.rs` do roteiro, que emite `field_renamed`) são o mesmo módulo.
+    pasta=caminho.with_suffix('')
+    partes=[caminho]+(sorted(pasta.glob('**/*.rs')) if pasta.is_dir() else [])
+    texto='\n'.join(re.sub(r'//[^\n]*','',p.read_text(encoding='utf-8')) for p in partes)
     nome=r'"([a-z][a-z0-9_]*)"'
     kinds=set(re.findall(r'\b(?:change|f|class|value|field|field_change)\(\s*'+nome,texto))
     for a,b in re.findall(r'let\s+kind\s*=\s*if\b[^{]*\{\s*'+nome+r'\s*\}\s*else\s*\{\s*'+nome+r'\s*\}',texto):
@@ -86,13 +94,19 @@ def kinds_do_motor(caminho):
                           r'\s*else\s*\{\s*\(\s*'+nome+r'\s*,\s*\d+\s*\)\s*\}',texto):
         kinds|={a,b}
     chaves=set(re.findall(r'\.\w+\(\s*'+nome,texto))|set(re.findall(r'==\s*'+nome,texto))
-    soltos={n for n in re.findall(nome,texto) if '_' in n}-kinds-chaves
+    # Fase 3: o esqueleto do roteiro (`script_missing`) escreve o NOME DO PASSO (`op`), não
+    # um `kind`: `one("narrow_allowed", ...)`, `.str("op", "retire_value")` e o `let op = if`.
+    ops=set(re.findall(r'\bone\(\s*'+nome,texto))|set(re.findall(r'"op"\s*,\s*'+nome,texto))
+    for a,b in re.findall(r'let\s+op\s*=\s*if\b[^{]*\{\s*'+nome+r'\s*\}\s*else\s*\{\s*'+nome+r'\s*\}',texto):
+        ops|={a,b}
+    OPS_DO_MOTOR.clear(); OPS_DO_MOTOR.update(ops)
+    soltos={n for n in re.findall(nome,texto) if '_' in n}-kinds-chaves-ops
     # Os outros crates chamam `evolution::change("...")` (o `migration_script` do
     # `service/src/model_ops.rs`): a pasta `backend` inteira, só nessa forma.
     backend=caminho.parents[2]
     if backend.name=='backend':
         for outro in backend.glob('*/src/**/*.rs'):
-            if outro.resolve()==caminho.resolve(): continue
+            if any(outro.resolve()==p.resolve() for p in partes): continue
             kinds|=set(re.findall(r'evolution::change\(\s*'+nome,re.sub(r'//[^\n]*','',outro.read_text(encoding='utf-8'))))
     return kinds,soltos
 
@@ -224,9 +238,9 @@ def provar_frases(E):
           'sessões s-1 (integração no pai, de atividade-90 para lote-10); s-2' in
           E.frase_da_recusa('open_session',None,{'sessions':[dict(sessao,mode='merge',source_id='atividade-90',target_id='lote-10'),'s-2']}),
           aberta)
-    fase=E.frase_da_recusa('phase_unsupported',None,{'detalhe':{'phase':3,'changes':[{'kind':'migration_script'},{'kind':'model_revision'}]}})
+    fase=E.frase_da_recusa('phase_unsupported',None,{'detalhe':{'phase':4,'changes':[{'kind':'script_step'},{'kind':'model_revision'}]}})
     check('detalhe do motor: a fase e as mudanças com nome de gente, lidas de dados.detalhe',
-          '(fase 3: 1 roteiro de migração e 1 revisão do modelo que muda os dados)' in fase and
+          '(fase 4: 1 passo do roteiro de fase que o motor ainda não executa e 1 revisão do modelo que muda os dados)' in fase and
           'não traduzido' not in fase,fase)
     check('detalhe do motor: o rótulo repetido e as revisões de model_behind',
           '("EDGV Topo 2.0 0.21.0", o da r2)' in E.frase_da_recusa('label_reused',None,{'label':ROTULO2,'model_rev':2}) and
@@ -324,6 +338,9 @@ def provar_kinds(E):
           all(isinstance(v,tuple) and len(v)==2 and all(v) for v in E.MUDANCAS.values()) and
           not any('não traduzido' in E.resumo_mudancas([{'kind':k}]) for k in kinds),
           [k for k in kinds if 'não traduzido' in E.resumo_mudancas([{'kind':k}])])
+    # Fase 3: os passos que o esqueleto do roteiro escreve têm nome de gente no plugin.
+    check('censo dos passos do roteiro: cada `op` do esqueleto do motor tem nome em PASSOS',
+          OPS_DO_MOTOR<=set(E.PASSOS),{'faltam':sorted(OPS_DO_MOTOR-set(E.PASSOS)),'ops':sorted(OPS_DO_MOTOR)})
 
 
 def provar_arquivo(E,pasta):
@@ -642,10 +659,235 @@ def provar_merge_aberto(E):
           chave[3]!=sem_fecho+' [open_session]' and chave[4]==propria+' [open_session]',chave)
 
 
+def provar_fase3(E):
+    """Fase 3 (roteiro declarado, 4.12.0): a perda medida antes, a recusa do aceite com a
+    medida e a saída, a perda aceita com o recibo, as recusas do roteiro com o detalhe, o
+    relatório da simulação do lote com a perda por classe e os passos, e a coluna "Perda
+    aceita" do Gerente. As formas são as do SAP 3.64.0 (`modelo.recusaComPerda`) e as do
+    contrato (3.2, 3.3, 3.4) e do pedido da PLUGINS nos Desvios da fase 3."""
+    COB='edgv.cobter_massa_dagua_a'; FER='edgv.infra_ferrovia_l'
+    recusa={'atualizacao_id':77,'perdas':[{'classe':FER,'total':3},{'classe':COB,'total':1}],'total':4}
+    linhas={'atualizacao_id':77,'total':2,'perdas':[
+        {'class':COB,'dsg_id':'a','step':0,'field':'tipo','before':'1','after':'9999','unintegrated':True},
+        {'class':COB,'dsg_id':'b','step':1,'field':'obs','before':'"x"','after':None,'unintegrated':True}]}
+    cabeca=E.texto_perdas(4,2,'Atualizar',True)
+    check('fase3: o cabeçalho diz a medida antes (nada mudou ainda), o total e que o motivo é visível ao gerente',
+          cabeca.startswith('Nada mudou ainda. 4 valores de edições não integradas se perdem') and
+          'visível ao gerente' in cabeca and 'por classe' in cabeca,cabeca)
+    gerente=E.texto_perdas(4,2,'Atualizar modelo do lote',True,gerente=True,mudou=True)
+    check('fase3: no lote, o aceite é do gerente; a medida que mudou é dita',
+          'A medida mudou desde o aceite anterior: 4 valores de edições não integradas do lote se perdem' in gerente and
+          'visível ao gerente' not in gerente and '"Atualizar modelo do lote"' in gerente,gerente)
+    vazio=E.texto_perdas(0,0)
+    check('fase3: o pedido de aceite sem medida não afirma mais que nenhuma revisão perde valor',
+          'não mandou a medida' in vazio and 'Nesta fase' not in vazio and 'Nada mudou ainda' in vazio,vazio)
+    nao=E.texto_perda_nao_aceita(recusa,'Atualizar')
+    check('fase3: perda não aceita, com a medida por classe e a saída do Atualizar',
+          nao.startswith('Perda não aceita: nada mudou (perderia 4 valores: '+COB+': 1; '+FER+': 3), e o clone continua') and
+          'segue em execução no modelo de antes' in nao and 'O "Atualizar" repete a medida' in nao,nao)
+    fim=E.texto_perda_nao_aceita(linhas,'Finalizar')
+    check('fase3: perda não aceita no Finalizar, com as linhas do motor contadas por classe',
+          '(perderia 2 valores: '+COB+': 2)' in fim and '"Finalizar" repete a medida' in fim,fim)
+    check('fase3: a medida compara total e classes, e a das linhas é a da contagem',
+          E.medida_da_perda(recusa)==(4,[(COB,1),(FER,3)]) and E.medida_da_perda(linhas)==(2,[(COB,2)]) and
+          E.medida_da_perda(recusa)!=E.medida_da_perda(dict(recusa,perdas=[{'classe':FER,'total':4}])),
+          (E.medida_da_perda(recusa),E.medida_da_perda(linhas)))
+    relatorio={'from_rev':1,'to_rev':2,'phase':3,
+               'changes':[{'kind':'domain_swapped','class':FER,'field':'limite_legal','step':0},
+                          {'kind':'domain_swapped','class':COB,'field':'limite_legal','step':0},
+                          {'kind':'field_removed','class':COB,'field':'fontes','step':1}],
+               'steps':[{'index':0,'op':'swap_domain','rows_rewritten':1834,'losses':412,'unintegrated_losses':3},
+                        {'index':1,'op':'remove_field','rows_rewritten':1,'losses':1,'unintegrated_losses':1}],
+               'losses':{'total':4,'unintegrated':4,'by_class':{FER:3,COB:1,'edgv.zero':0}},
+               'accepted_loss':{'by':'sd.teste','reason':'O Sim vai a 9999 por decisão da EDGV','at':'2026-12-13T05:10:00Z'}}
+    check('fase3: a perda por classe do relatório, sem a classe zerada',
+          E.perdas_do_relatorio(relatorio)==[{'classe':COB,'total':1},{'classe':FER,'total':3}],E.perdas_do_relatorio(relatorio))
+    aceita=E.texto_perda_aceita(relatorio,78)
+    check('fase3: a perda aceita diz o total, a classe, o motivo e o recibo',
+          aceita=='Perda aceita: 4 valores ('+COB+': 1; '+FER+': 3), com o motivo "O Sim vai a 9999 por decisão da EDGV". '
+                  'Recibo: atualização do modelo nº 78; cada valor perdido, com o antes e o depois, fica nele.',aceita)
+    check('fase3: sem perda, nada da perda',E.texto_perda_aceita({'losses':{'total':0}},78)=='',E.texto_perda_aceita({'losses':{'total':0}},78))
+    frase=E.frase_da_resposta({'modelo':{'atualizacao_id':78,'de':1,'para':2,'rotulo':'EDGV Topo 2.0 0.21.0','relatorio':relatorio}})
+    check('fase3: a frase da subida pela resposta do SAP leva o recibo da linha da trilha',
+          frase.startswith('O modelo do clone da atividade subiu de r1 para r2 (EDGV Topo 2.0 0.21.0): 2 campos com domínio trocado '
+                           'e 1 campo retirado. Perda aceita: 4 valores') and 'nº 78' in frase,frase)
+    fin=E.frase_da_resposta({'versionamento':{'modelo':{'atualizacao_id':79,'de':1,'para':2,'relatorio':relatorio}}},
+                            quando='antes de integrar')
+    check('fase3: no finaliza (dados.versionamento.modelo), o mesmo recibo',
+          'subiu de r1 para r2 antes de integrar' in fin and 'nº 79' in fin,fin)
+    passos=E.resumo_passos(relatorio)
+    check('fase3: os passos do roteiro com o alvo, as linhas regravadas e os valores perdidos',
+          passos=='troca de domínio em '+FER+'.limite_legal, '+COB+'.limite_legal (1834 linhas regravadas, 412 valores perdidos); '
+                  'retirada de campo em '+COB+'.fontes (1 linha regravada, 1 valor perdido)',passos)
+    resumo=E.resumo_relatorio(dict(relatorio,dry_run=True))
+    check('fase3: o relatório da simulação do lote com a perda por classe e os passos',
+          'Perdas por classe na revisão: '+COB+': 1; '+FER+': 3.' in resumo and
+          'Em edição não integrada deste clone, a perda que pede o aceite: 4 ('+COB+': 1; '+FER+': 3).' in resumo and any(l.startswith('Passos do roteiro: troca de domínio') for l in resumo),
+          resumo)
+    # As recusas do roteiro, que o operador e o gerente só leem.
+    todo={'todo':[{'step':0,'op':'swap_domain','classes':[FER],'field':'limite_legal','todo':'decida o Sim (1)'},'revise o passo 2']}
+    frases={
+        'invalid':E.frase_da_recusa('script_invalid','roteiro com todo (script_invalid)',todo),
+        'invalid_resultado':E.frase_da_recusa('script_invalid','x',{'detalhe':{'todos':['passo 3: decida o mapa']}}),
+        'missing':E.frase_da_recusa('script_missing','x',{'steps_skeleton':[{'op':'remove_field','classes':'*','field':'fontes'},
+                                                                             {'op':'retire_value','domain':'booleano','code':1}]}),
+        'extra':E.frase_da_recusa('script_extra','x',{'steps':[2]}),
+        'mismatch':E.frase_da_recusa('script_mismatch','x',{'from':{'version':'0.19.0'},'to':{'version':'0.20.0'},'expected':'0.20.0'}),
+        # As formas finais da MOTOR (Desvios, fase 3).
+        'invalid_motor':E.frase_da_recusa('script_invalid','x',{'errors':['passo 1 (narrow_allowed): falta map'],
+                                                                'todo':[{'step':0,'op':'swap_domain','todo':'decida o destino de 1 (Sim)'}]}),
+        'extra_motor':E.frase_da_recusa('script_extra','x',{'steps':[{'index':3,'op':'fill','class':'edgv.x','field':'y'}]}),
+        'mismatch_motor':E.frase_da_recusa('script_mismatch','x',{'from':{'expected':'0.19.0','got':'0.18.0'},
+                                                                  'to':{'expected':'0.20.0','got':'0.20.0'}}),
+        'mismatch_modelo':E.frase_da_recusa('script_mismatch','x',{'from':{'expected':'0.19.0','got':'0.19.0'},
+                                                                   'to':{'expected':'0.20.0','got':'0.20.0'},
+                                                                   'model':{'expected':'EDGV Topo 2.0','got':'EDGV Orto 3.0'}}),
+        'missing_motor':E.frase_da_recusa('script_missing','x',{'changes':[],'steps_skeleton':[
+            {'op':'remove_field','classes':['edgv.infra_trecho_hidroviario_l'],'field':'situacao_fisica','todo':'motivo da perda (loss.reason)'}]}),
+        'sem_detalhe':E.frase_da_recusa('script_invalid','O roteiro tem o todo do passo 0 (script_invalid)',{}),
+    }
+    check('fase3: script_invalid diz cada pendência todo com o passo, o alvo e o texto',
+          'pendências: passo 0 (troca de domínio em '+FER+'.limite_legal): decida o Sim (1); revise o passo 2)' in frases['invalid'] and
+          frases['invalid'].endswith('[script_invalid]') and 'pendências: passo 3: decida o mapa' in frases['invalid_resultado'],frases)
+    check('fase3: script_missing (revisão destrutiva sem roteiro) diz os passos que faltam',
+          'revisão destrutiva sem roteiro' in frases['missing'] and
+          '(2 passos faltam: retirada de campo em *.fontes; retirada de valor do domínio)' in frases['missing'],frases['missing'])
+    check('fase3: script_extra e script_mismatch com o passo a mais e o par de versões',
+          '(passo a mais: passo 2)' in frases['extra'] and 'o roteiro vai de "0.19.0" para "0.20.0"' in frases['mismatch'],
+          (frases['extra'],frases['mismatch']))
+    check('rodada 2: script_mismatch de outra modelagem com o mesmo par diz as duas modelagens',
+          '(o roteiro é da modelagem "EDGV Orto 3.0" e vai de "0.19.0" para "0.20.0", e a passagem é da "EDGV Topo 2.0", '
+          'de "0.19.0" para "0.20.0")' in frases['mismatch_modelo'] and 'modelagem' not in frases['mismatch_motor'],
+          (frases['mismatch_modelo'],frases['mismatch_motor']))
+    check('fase3: as formas finais da MOTOR: os erros depois das pendências, o passo a mais com o índice, o par esperado e declarado',
+          '(pendências: passo 0 (troca de domínio): decida o destino de 1 (Sim); erros: passo 1 (narrow_allowed): falta map)'
+          in frases['invalid_motor'] and
+          '(passo a mais: passo 3 (preenchimento de valor em edgv.x.y))' in frases['extra_motor'] and
+          '(o roteiro vai de "0.18.0" para "0.20.0", e a passagem é de "0.19.0" para "0.20.0")' in frases['mismatch_motor'] and
+          '(1 passo falta: retirada de campo em edgv.infra_trecho_hidroviario_l.situacao_fisica)' in frases['missing_motor'],
+          {k:frases[k] for k in ('invalid_motor','extra_motor','mismatch_motor','missing_motor')})
+    amostra=E.amostra_da_recusa({'amostra':[{'classe':COB,'geocodigo':'g1','passo':0,'campo':'tipo','antes':'1','depois':'9999',
+                                             'nao_integrada':True}]})
+    check('fase3: a amostra do 409 do SAP 3.65.0 (nomes do SAP) vira linha do diálogo, com a legenda',
+          [E.linha_perda(l) for l in amostra]==[(COB,'g1','tipo','1','9999','não integrada')] and
+          E.amostra_da_recusa({'perdas':[]})==[] and E.texto_amostra(1,4)=='Amostra: 1 valor de 4, com o antes e o depois.',
+          ([E.linha_perda(l) for l in amostra],E.texto_amostra(1,4)))
+    check('fase3: o campo renomeado (rename_field) e o passo de fase 4 no resumo, pelo nome',
+          E.resumo_mudancas([{'kind':'field_renamed'},{'kind':'field_renamed'}])=='2 campos renomeados' and
+          'passo do roteiro de fase que o motor ainda não executa' in E.resumo_mudancas([{'kind':'script_step'}]),
+          E.resumo_mudancas([{'kind':'field_renamed'},{'kind':'field_renamed'}]))
+    check('fase3: sem o detalhe, a frase cai na mensagem do serviço, nunca em lista vazia',
+          'pendências' not in frases['sem_detalhe'] and 'Mensagem do serviço: O roteiro tem o todo do passo 0.' in frases['sem_detalhe'],
+          frases['sem_detalhe'])
+    # Rodada 2 (achados 2 e 3 da revisão cruzada): o aceite cobre só a perda NÃO integrada.
+    velha={'atualizacao_id':80,'total':2,'perdas':[{'classe':COB,'total':5},{'classe':FER,'total':2}],
+           'amostra':[{'classe':COB,'geocodigo':'a','passo':0,'campo':'tipo','antes':'1','depois':'9999','nao_integrada':True},
+                      {'classe':COB,'geocodigo':'b','passo':0,'campo':'tipo','antes':'1','depois':'9999','nao_integrada':True},
+                      {'classe':COB,'geocodigo':'z','passo':0,'campo':'tipo','antes':'1','depois':'9999','nao_integrada':False}]}
+    m=E.medida_do_aceite(velha)
+    check('rodada 2: na forma da 3.65.0, o total do aceite manda, a classe vem da amostra filtrada, e a sobra é da base',
+          m['total']==2 and m['por_classe']==[(COB,2)] and len(m['amostra'])==2 and
+          m['base']=={'total':5,'por_classe':[(COB,3),(FER,2)],'por':None,'em':None,'motivo':None},m)
+    sem_amostra=E.medida_do_aceite(dict(velha,amostra=[]))
+    check('rodada 2: sem amostra que cubra o total, a classe do aceite não se sabe (nunca a da revisão inteira)',
+          sem_amostra['total']==2 and sem_amostra['por_classe'] is None and sem_amostra['base']['total']==5 and
+          sem_amostra['base']['por_classe'] is None,sem_amostra)
+    nova=E.medida_do_aceite({'atualizacao_id':81,'total':2,'perdas':[{'classe':COB,'total':2}],'amostra':velha['amostra'][:2],
+                             'ja_aceita_na_base':{'total':412,'perdas':[{'classe':FER,'total':412}],'por':'Cap Publicador',
+                                                  'em':'2026-12-12T18:00:00Z','motivo':'Roteiro da EDGV'}})
+    check('rodada 2: na forma nova, a perda do aceite e a da base (com quem, quando e o motivo) à parte',
+          nova['total']==2 and nova['por_classe']==[(COB,2)] and nova['base']['total']==412 and nova['base']['por']=='Cap Publicador',nova)
+    info=E.texto_perda_da_base(nova['base'])
+    check('rodada 2: a informação da base diz o total, a classe, quem aceitou, a hora de Brasília e que não entra no aceite',
+          info=='Só para informação: a revisão também perde 412 valores ('+FER+': 412) que vieram da base, e essa perda já foi '
+                'aceita na publicação do modelo na base por Cap Publicador em 12/12/2026 15:00, com o motivo "Roteiro da EDGV". '
+                'Ela não entra neste aceite nem nesta contagem.' and E.texto_perda_da_base(None)=='',info)
+    check('rodada 2: a medida que compara o 409 de novo é a do aceite, não a da revisão',
+          E.medida_da_perda(velha)==(2,[(COB,2)]) and E.medida_da_perda(dict(velha,perdas=[{'classe':COB,'total':6}]))==(2,[(COB,2)]),
+          E.medida_da_perda(velha))
+    so_base={'from_rev':1,'to_rev':2,'losses':{'total':412,'unintegrated':0,'by_class':{FER:412}}}
+    lote={'from_rev':1,'to_rev':2,'losses':{'total':415,'unintegrated':3,'by_class':{FER:414,COB:1},'sample':[
+        {'class':COB,'dsg_id':'c','step':0,'field':'tipo','before':'1','after':'9999','unintegrated':True},
+        {'class':FER,'dsg_id':'f1','step':0,'field':'x','before':'1','after':'9999','unintegrated':True},
+        {'class':FER,'dsg_id':'f2','step':0,'field':'x','before':'1','after':'9999','unintegrated':True},
+        {'class':FER,'dsg_id':'f3','step':0,'field':'x','before':'1','after':'9999','unintegrated':False}]},
+        'accepted_loss':{'by':'g','reason':'motivo do gerente','at':'2026-12-13T05:20:00Z'}}
+    check('rodada 2: no relatório (lote), a régua é unintegrated: 0 sem aceite, 3 com a classe da amostra',
+          E.medida_do_aceite(so_base)['total']==0 and E.medida_do_aceite(so_base)['base']['total']==412 and
+          E.medida_do_aceite(lote)['total']==3 and E.medida_do_aceite(lote)['por_classe']==[(COB,1),(FER,2)] and
+          E.medida_do_aceite(lote)['base']['por_classe']==[(FER,412)],(E.medida_do_aceite(so_base),E.medida_do_aceite(lote)))
+    frases=(E.texto_perda_aceita(so_base,90),E.texto_perda_aceita(lote,91))
+    check('rodada 2: a frase da subida nunca chama de aceita a perda da base, e a diz à parte',
+          'Perda aceita' not in frases[0] and 'A revisão também perdeu 412 valores que vieram da base' in frases[0] and
+          frases[1].startswith('Perda aceita: 3 valores ('+COB+': 1; '+FER+': 2), com o motivo "motivo do gerente". Recibo: '
+                               'atualização do modelo nº 91;') and 'A revisão também perdeu 412 valores' in frases[1],frases)
+    # A forma da SERVIDOR (rodada 2): a linha da trilha partida, `aceites` e a classe parcial.
+    linha_sap={'id':93,'perdas_nao_integradas_medidas':3,'perdas':[{'classe':COB,'total':1},{'classe':FER,'total':1}],
+               'amostra':lote['losses']['sample'][:2],'por_classe_parcial':True,
+               'ja_aceita_na_base':{'total':412,'perdas':[{'classe':FER,'total':1}],'amostra':[],
+                                    'aceites':[{'modelo_rev':3,'rotulo':'EDGV Topo 2.0 0.22.0','total':412,'motivo':'Roteiro',
+                                                'por':'Cap Publicador','em':'2026-12-12T18:00:00Z'}]}}
+    da_linha=E.medida_do_aceite(E.perda_da_linha(linha_sap))
+    info=E.texto_perda_da_base(da_linha['base'])
+    check('rodada 2: a linha da trilha do SAP: o total do aceite, a classe parcial calada, quem aceitou na base, e a classe da base só quando soma',
+          E.perda_da_linha({'relatorio':{}}) is None and da_linha['total']==3 and da_linha['por_classe'] is None and
+          info=='Só para informação: a revisão também perde 412 valores que vieram da base, e essa perda já foi aceita na '
+                'publicação do modelo na base (r3, EDGV Topo 2.0 0.22.0: 412 valores por Cap Publicador em 12/12/2026 15:00, '
+                'com o motivo "Roteiro"). Ela não entra neste aceite nem nesta contagem.',(da_linha,info))
+    # Rodada 3: a classe exata do motor, a chave de decisão do SAP e os avisos de regra.
+    exato={'from_rev':1,'to_rev':2,'losses':{'total':415,'unintegrated':3,'by_class':{FER:414,COB:1},
+                                             'unintegrated_by_class':{FER:2,COB:1},'sample':[]}}
+    m3=E.medida_do_aceite(exato)
+    check('rodada 3: com unintegrated_by_class, a classe do aceite e a da base são exatas, sem amostra',
+          m3['total']==3 and m3['por_classe']==[(COB,1),(FER,2)] and m3['base']['por_classe']==[(FER,412)] and
+          E.medida_do_aceite(dict(exato,losses=dict(exato['losses'],unintegrated_by_class=None)))['por_classe'] is None,m3)
+    check('rodada 3: a decisão do aceite é a chave exige_aceite do SAP; a medida só sem ela',
+          E.exige_aceite({'exige_aceite':True},so_base) is True and E.exige_aceite({'exige_aceite':False},lote) is False and
+          E.exige_aceite({},lote) is True and E.exige_aceite({},so_base) is False,
+          (E.exige_aceite({'exige_aceite':True},so_base),E.exige_aceite({'exige_aceite':False},lote)))
+    do_sap=[{'regra':'R-7','classe':FER,'campo':'limite_legal','codigo':'2','mensagem':'a regra R-7 lê o campo limite_legal'},
+            {'regra':None,'classe':None,'campo':None,'codigo':None,'mensagem':'aviso do serviço anterior'}]
+    do_motor={'rules':{'out_of_model':[],'warnings':[{'rule':'R-9','class':COB,'field':'tipo','code':'3','message':'msg R-9'},'texto solto']}}
+    linha_aviso='Aviso de regra (não bloqueia): a regra R-7 lê o campo limite_legal (regra R-7; '+FER+'.limite_legal; código 2).'
+    check('rodada 3: os avisos de regra do SAP e do relatório do motor, uma frase por aviso, que não bloqueia',
+          E.avisos_de_regra({'avisos_de_regra':do_sap})==[linha_aviso,'Aviso de regra (não bloqueia): aviso do serviço anterior.'] and
+          E.avisos_de_regra(do_motor)==['Aviso de regra (não bloqueia): msg R-9 (regra R-9; '+COB+'.tipo; código 3).',
+                                        'Aviso de regra (não bloqueia): texto solto.'] and
+          E.avisos_de_regra({'rules':{'warnings':[]}})==[],E.avisos_de_regra({'avisos_de_regra':do_sap}))
+    resumo3=E.resumo_relatorio(dict(exato,dry_run=True),avisos=do_sap[:1])
+    frase3=E.frase_subida(1,2,None,dict(exato,**do_motor),'lote')
+    check('rodada 3: o resumo da simulação e a frase da subida levam os avisos de regra',
+          linha_aviso in resumo3 and 'Aviso de regra (não bloqueia): msg R-9' in frase3 and
+          'Aviso de regra' not in E.frase_subida(1,2,None,exato,'lote'),(resumo3,frase3))
+    resposta=E.modelo_da_resposta({'modelo':{'de':1,'para':2,'relatorio':{},'avisos_de_regra':do_sap[:1]}})
+    check('rodada 3: a resposta do Atualizar com avisos_de_regra chega à frase do operador',
+          linha_aviso in E.frase_da_resposta({'modelo':{'de':1,'para':2,'relatorio':{},'avisos_de_regra':do_sap[:1]}}),resposta)
+    check('rodada 2: o cabeçalho da finalização do campo diz de quem é a edição',
+          'da atividade levada a campo se perde' in E.texto_perdas(1,1,'Finalizar com o servidor',True,'da atividade levada a campo') and
+          'Finalizar com o servidor' in E.SAIDA_PERDA_NAO_ACEITA and 'Devolver campo' in E.SAIDA_PERDA_NAO_ACEITA,
+          E.texto_perdas(1,1,'Finalizar com o servidor',True,'da atividade levada a campo'))
+    # A coluna "Perda aceita" do Gerente (pedido da PLUGINS nos Desvios da fase 3).
+    linha={'papel':'atividade','perdas_aceitas':[
+        {'atualizacao_id':78,'de':1,'para':2,'total':3,'por_classe':[{'classe':FER,'total':3}],'motivo':'O Sim vai a 9999',
+         'por':'Cb Silva','em':'2026-12-13T05:10:00Z','origem':'atualizar'},
+        {'atualizacao_id':80,'de':2,'para':3,'total':1,'por_classe':[{'classe':COB,'total':1}],'motivo':'tira fontes',
+         'por':'Sd Souza','em':'2026-12-13T15:00:00Z','origem':'finalizar'}]}
+    colunas=(E.coluna_perda(linha),E.coluna_perda({'papel':'atividade','perdas_aceitas':[]}),E.coluna_perda({'papel':'atividade'}),
+             E.coluna_perda({'papel':'base'}),E.coluna_perda({'papel':'lote','aceite_perda_motivo':'motivo solto','perdas_nao_integradas':2}))
+    check('fase3: a coluna Perda aceita soma os aceites, diz quem aceitou por último e o "não informada" sem a chave',
+          colunas==('4 valores, por Sd Souza (2 aceites)','','não informada','','2 valores'),colunas)
+    dica=E.dica_perda(linha)
+    check('fase3: a dica diz cada aceite com a revisão, quem, a hora de Brasília, a classe, o motivo e o recibo',
+          dica.split('\n')[0]=='r1 para r2: 3 valores perdidos, aceita por Cb Silva em 13/12/2026 02:10 ('+FER+': 3). '
+                               'Motivo: "O Sim vai a 9999". Recibo: atualização do modelo nº 78.' and
+          '13/12/2026 12:00' in dica.split('\n')[1],dica)
+
+
 def rodar():
     RESULTS.clear()
     m=carregar()
-    for nome,funcao in (('fase2',lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model'])),
+    for nome,funcao in (('fase3',lambda:provar_fase3(m['evolucao'])),
+                        ('fase2',lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model'])),
                         ('frases',lambda:provar_frases(m['evolucao'])),
                         ('kinds',lambda:provar_kinds(m['evolucao'])),
                         ('arquivo',lambda:provar_arquivo(m['evolucao'],tempfile.mkdtemp(prefix='prova_modelo_'))),
@@ -659,6 +901,75 @@ def rodar():
 def degradacoes(m):
     """Versões erradas plausíveis da saída real, uma por vez (a prova tem de reprovar cada uma)."""
     E=m['evolucao']; M=m['model']; Q=m['qualidade']
+    # Fase 3 (4.12.0): o cabeçalho e a recusa da 4.11.0, a perda aceita da 4.11.0 (só a
+    # contagem, sem classe nem recibo), o recibo calado, as recusas do roteiro sem o
+    # detalhe, os passos calados, a coluna sem o "não informada" e a dica em UTC.
+    yield 'fase3: o cabeçalho da 4.11.0 (sem a medida antes)',E,'texto_perdas',\
+        lambda total,mostradas,acao='Atualizar',por_classe=False,gerente=False,mudou=False:\
+            str(total)+' valores de edições não integradas se perdem na revisão nova do modelo. O "'+acao+'" só segue com o aceite.'
+    yield 'fase3: a recusa do aceite sem a medida e sem a saída',E,'texto_perda_nao_aceita',\
+        lambda dados=None,acao='Atualizar':E.PERDA_NAO_ACEITA
+    yield 'fase3: a recusa do aceite com a saída do Atualizar no Finalizar',E,'SAIDA_PERDA_NAO_ACEITA',\
+        {'Atualizar':E.SAIDA_PERDA_NAO_ACEITA['Atualizar']}
+    yield 'fase3: a medida pela contagem de linhas (as linhas do motor e a contagem do SAP iguais)',E,'medida_da_perda',\
+        lambda dados:(E.perdas_da_recusa(dados)[1],[])
+    yield 'fase3: a perda aceita da 4.11.0 (só a contagem)',E,'texto_perda_aceita',\
+        lambda relatorio,recibo=None,motivo=None:(str(E.total_perdas(relatorio))+' valores perdidos ficaram no recibo, com o motivo do aceite.'
+                                                  if E.total_perdas(relatorio) else '')
+    yield 'fase3: o recibo calado na resposta do SAP',E,'modelo_da_resposta',\
+        (lambda orig:lambda dados:dict(orig(dados),atualizacao_id=None) if orig(dados) else None)(E.modelo_da_resposta)
+    yield 'fase3: a perda por classe com a classe zerada',E,'perdas_do_relatorio',\
+        lambda relatorio:[{'classe':c,'total':n} for c,n in sorted((((relatorio or {}).get('losses') or {}).get('by_class') or {}).items())]
+    yield 'fase3: as recusas do roteiro sem o detalhe',E,'_detalhe_roteiro',lambda codigo,dados:''
+    yield 'fase3: o detalhe do roteiro sem a reserva da mensagem do serviço',E,'COM_DETALHE',\
+        tuple(c for c in E.COM_DETALHE if not c.startswith('script_'))
+    yield 'fase3: os passos do roteiro calados',E,'resumo_passos',lambda relatorio:''
+    def r1(orig):
+        def medida(fonte):
+            m=orig(fonte)
+            f=fonte if isinstance(fonte,dict) else {}
+            if isinstance(f.get('losses'),dict):
+                m['total']=f['losses'].get('total') or 0
+                m['por_classe']=E._contagem_por_classe(f['losses'].get('by_class')) or []
+            else:
+                m['por_classe']=E._contagem_por_classe(f.get('perdas'))
+            m['base']=None
+            return m
+        return medida
+    yield 'rodada 2: a medida do aceite pela revisão inteira (a entrega de 2026-12-13)',E,'medida_do_aceite',r1(E.medida_do_aceite)
+    yield 'rodada 2: a informação da base calada',E,'texto_perda_da_base',lambda base,gerente=False:''
+    yield 'rodada 2: a linha da trilha do SAP ignorada',E,'perda_da_linha',lambda linha:None
+    yield 'rodada 3: unintegrated_by_class ignorado',E,'_contagem_por_classe',\
+        (lambda orig:lambda valor:None if isinstance(valor,dict) and valor and all(isinstance(n,int) for n in valor.values())
+         and sum(valor.values())==3 else orig(valor))(E._contagem_por_classe)
+    yield 'rodada 3: a decisão pela conta do plugin (a entrega da rodada 2)',E,'exige_aceite',\
+        lambda linha=None,relatorio=None:E.medida_do_aceite(relatorio if relatorio is not None else linha)['total']>0
+    yield 'rodada 3: os avisos de regra calados',E,'avisos_de_regra',lambda fonte:[]
+    yield 'rodada 3: só os avisos do relatório do motor',E,'avisos_de_regra',\
+        (lambda orig:lambda fonte:orig({k:v for k,v in (fonte or {}).items() if k!='avisos_de_regra'}))(E.avisos_de_regra)
+    yield 'rodada 2: a classe parcial do SAP lida como inteira',E,'medida_do_aceite',\
+        (lambda orig:lambda fonte:orig(dict(fonte,por_classe_parcial=None,perdas=[{'classe':'x','total':(fonte or {}).get('total')}])
+                                       if isinstance(fonte,dict) and fonte.get('por_classe_parcial') else fonte))(E.medida_do_aceite)
+    yield 'rodada 2: o cabeçalho sem de quem é a edição',E,'texto_perdas',        (lambda orig:lambda total,mostradas,acao='Atualizar',por_classe=False,gerente=False,mudou=False:
+         orig(total,mostradas,acao,por_classe,bool(gerente),mudou))(E.texto_perdas)
+    yield 'rodada 2: a finalização do campo sem a saída própria',E,'SAIDA_PERDA_NAO_ACEITA',        {k:v for k,v in E.SAIDA_PERDA_NAO_ACEITA.items() if k in ('Atualizar','Finalizar')}
+
+    yield 'fase3: a amostra do SAP ignorada',E,'amostra_da_recusa',lambda dados:[]
+    yield 'fase3: os passos sem o renome de campo (o esqueleto do motor o escreve)',E,'PASSOS',\
+        {k:v for k,v in E.PASSOS.items() if k!='rename_field'}
+    yield 'fase3: script_invalid só com os todo (os erros calados)',E,'_detalhe_roteiro',\
+        (lambda orig:lambda codigo,dados:orig(codigo,{k:v for k,v in dados.items() if k not in ('errors','erros')}))(E._detalhe_roteiro)
+    yield 'fase3: script_mismatch lido só pelo version (a forma de antes)',E,'_detalhe_roteiro',\
+        (lambda orig:lambda codigo,dados:orig(codigo,{k:({kk:vv for kk,vv in v.items() if kk not in ('got','expected')}
+                                                         if isinstance(v,dict) and k in ('from','to') else v)
+                                                      for k,v in dados.items()}))(E._detalhe_roteiro)
+    yield 'rodada 2: script_mismatch sem a modelagem',E,'_detalhe_roteiro',\
+        (lambda orig:lambda codigo,dados:orig(codigo,{k:v for k,v in dados.items() if k!='model'}))(E._detalhe_roteiro)
+    yield 'fase3: a coluna Perda aceita vazia sem a chave',E,'perdas_aceitas_da_linha',\
+        lambda linha:(linha or {}).get('perdas_aceitas') or []
+    yield 'fase3: a coluna Perda aceita só com o primeiro aceite',E,'coluna_perda',\
+        (lambda orig:lambda linha:orig(dict(linha,perdas_aceitas=(linha.get('perdas_aceitas') or [])[:1]))
+         if isinstance((linha or {}).get('perdas_aceitas'),list) else orig(linha))(E.coluna_perda)
     # Fase 2: a classe de fora da subfase dada como pronta, a classe repetida, a recusa
     # da camada com edição pendente calada, a versão sem a revisão e a chave do modelo
     # só pelo digest (a revisão que muda sem o digest passaria).
@@ -740,6 +1051,9 @@ def degradacoes(m):
         (lambda orig:lambda changes:re.sub(r' \("[^"]*"\)','',orig(changes)))(E.resumo_mudancas)
     if EVOLUTION_RS.is_file():
         outro=Path(tempfile.mkdtemp(prefix='prova_modelo_rs_'))/'evolution.rs'
+        # Os submódulos (`evolution/`) vão junto: só o kind por constante pode reprovar.
+        if EVOLUTION_RS.with_suffix('').is_dir():
+            shutil.copytree(EVOLUTION_RS.with_suffix(''),outro.with_suffix(''))
         outro.write_text(EVOLUTION_RS.read_text(encoding='utf-8')+
                          '\nconst KIND_NOVO: &str = "class_split";\nfn novo() -> Change { change(KIND_NOVO, 4, String::new()) }\n',
                          encoding='utf-8')
@@ -800,7 +1114,8 @@ def main():
                 restaurar=lambda modulo=modulo,atributo=atributo,original=original:setattr(modulo,atributo,original)
             try:
                 RESULTS.clear()
-                for funcao in (lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model']),
+                for funcao in (lambda:provar_fase3(m['evolucao']),
+                               lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model']),
                                lambda:provar_frases(m['evolucao']),
                                lambda:provar_kinds(m['evolucao']),
                                lambda:provar_arquivo(m['evolucao'],tempfile.mkdtemp(prefix='prova_modelo_')),
