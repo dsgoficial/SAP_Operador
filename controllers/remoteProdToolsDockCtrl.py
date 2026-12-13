@@ -987,6 +987,10 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         answer = answer if isinstance(answer, dict) else {}
         if answer.get('atualizado'):
             from SAP_Operador.modules.versionamento import painel, evolucao
+            # 4.13.0 (fase 4): o destino das classes que a subida mexeu, para a camada
+            # aberta seguir a classe renomeada ou sair do projeto.
+            painel.record_answer_fates(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id'),
+                                       answer.get('dados'), answer.get('classesMexidas'))
             relidas = painel.reload_layers(painel.repo_layers(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id')))
             # As camadas que ganharam campo com a subida do modelo (fase 2).
             campos = evolucao.texto_campos_relidos(relidas)
@@ -994,8 +998,16 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                 answer = dict(answer, mensagem='{0} {1}'.format(answer.get('mensagem') or '', campos).strip())
             # A classe recebida no Atualizar (P12): o menu de aquisição aberto se refaz
             # com os botões dela, do pacote relido.
-            if answer.get('classesRecebidas') and getattr(self, 'acquisitionMenu', None):
+            if (answer.get('classesRecebidas') or answer.get('classesMexidas')) and getattr(self, 'acquisitionMenu', None):
                 self.loadMenu()
+            # 4.13.0 (fase 4): as feições da classe dividida, fundida ou transferida mudaram
+            # de camada; a camada de destino carrega, com o estilo do pacote relido, quando
+            # a de origem estava aberta.
+            destinos = self.classDestinationsToLoad(answer.get('classesMexidas'), relidas)
+            if destinos:
+                self.loadActivityLayersByNames(destinos)
+                answer = dict(answer, mensagem='{0} {1}'.format(
+                    answer.get('mensagem') or '', evolucao.texto_camadas_carregadas(destinos)).strip())
         # `avisado`: o operador parou de esperar a barra, que já avisou; `compostasMostradas`:
         # a janela "Composto automaticamente" já disse a mensagem.
         if not answer.get('avisado') and not answer.get('compostasMostradas'):
@@ -1003,6 +1015,22 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                     self.showWarningMessageBox if answer.get('aviso') else self.showInfoMessageBox)
             show(self.productionTools, 'Aviso', answer.get('mensagem') or 'Atualização pedida.')
         return answer
+
+    def classDestinationsToLoad(self, mexidas, relidas):
+        """As camadas de destino (nomes do pacote) das classes que saíram com a camada
+        aberta (`relidas`), ainda não carregadas."""
+        if not mexidas: return []
+        abertas = {str(r.get('classe', {}).get('de') or '').split('.')[-1]
+                   for r in (relidas or {}).values() if isinstance(r, dict) and isinstance(r.get('classe'), dict)}
+        carregadas = {l.name() for l in core.QgsProject.instance().mapLayers().values()}
+        pacote = self.getActivityLayerNames()
+        nomes = []
+        for classe, destino in mexidas.items():
+            if destino.get('acao') == 'renomeada' or classe.split('.')[-1] not in abertas: continue
+            for para in destino.get('para') or []:
+                nome = str(para).split('.')[-1]
+                if nome in pacote and nome not in carregadas and nome not in nomes: nomes.append(nome)
+        return nomes
 
     def settleVersioningPanel(self, answer):
         """A resposta que o painel de conflitos entrega depois (atualizou, ou fechou com

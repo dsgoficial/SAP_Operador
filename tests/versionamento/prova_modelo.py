@@ -99,6 +99,14 @@ def kinds_do_motor(caminho):
     ops=set(re.findall(r'\bone\(\s*'+nome,texto))|set(re.findall(r'"op"\s*,\s*'+nome,texto))
     for a,b in re.findall(r'let\s+op\s*=\s*if\b[^{]*\{\s*'+nome+r'\s*\}\s*else\s*\{\s*'+nome+r'\s*\}',texto):
         ops|={a,b}
+    # Fase 4: o par (op, pendência) do esqueleto (`let (op, todo) = if ... { ("rename_class",
+    # "...") } else { ... }`) e o `op` dos passos que só a raiz executa (`let op: &str =
+    # match st { Step::RetireClass { .. } => "retire_class", ... }`, `evolution/identity.rs`).
+    for a,b in re.findall(r'let\s*\(\s*op\s*,\s*todo\s*\)\s*=\s*if\b[^{]*\{\s*\(\s*'+nome+r'\s*,\s*"[^"]*"\s*\)\s*\}'
+                          r'\s*else\s*\{\s*\(\s*'+nome+r'\s*,\s*"[^"]*"\s*\)\s*\}',texto):
+        ops|={a,b}
+    for corpo in re.findall(r'let\s+op\b[^=;]*=\s*match\b[^{]*\{(.*?)\};',texto,re.S):
+        ops|=set(re.findall(r'=>\s*'+nome,corpo))
     OPS_DO_MOTOR.clear(); OPS_DO_MOTOR.update(ops)
     soltos={n for n in re.findall(nome,texto) if '_' in n}-kinds-chaves-ops
     # Os outros crates chamam `evolution::change("...")` (o `migration_script` do
@@ -883,10 +891,169 @@ def provar_fase3(E):
           '13/12/2026 12:00' in dica.split('\n')[1],dica)
 
 
+def provar_fase4(E,Q):
+    """Fase 4 (classe e geometria, 4.13.0): o destino das classes pelos três caminhos (a chave
+    do SAP, os passos do roteiro ou do relatório e os `changes`, com o `class_renamed` na
+    forma da MOTOR), a medida de identidade (regra 15) do objeto `identity` do motor e da
+    forma do pedido, à parte dos valores e com o por classe que soma o total (regra 13), os
+    textos da camada que segue a classe ou sai, o resumo da simulação do lote, a coluna do
+    Gerente e a consulta com antecessora e sucessora."""
+    COB='edgv.cobter_massa_dagua_a'; NOVA='edgv.cobter_massa_agua_a'; FER='edgv.infra_ferrovia_l'; HID='edgv.hid_trecho_drenagem_l'
+    do_sap={'classes_destino':[{'classe':COB,'acao':'renomeada','para':[NOVA]},
+                               {'classe':FER,'acao':'transferida','para':[HID],'motivo':'classe extinta'}]}
+    passos={'steps':[{'index':0,'op':'rename_class','from':COB,'to':NOVA},
+                     {'index':1,'op':'retire_class','class':FER,'disposition':'deprecate','reason':'classe extinta na EDGV'},
+                     {'index':2,'op':'split_class','from':HID,'rules':[{'when':{'field':'tipo','in':[1]},'to':'edgv.a_l'}],
+                      'else':{'to':'edgv.b_l'},'reason':'dividida pela EDGV'},
+                     {'index':3,'op':'merge_classes','from':['edgv.x_a','edgv.y_a'],'to':'edgv.y_a','reason':'fundidas pela EDGV'},
+                     {'index':4,'op':'change_geometry','class':'edgv.p_p','to':'MultiPoint','rule':'wrap'}]}
+    # O passo como o relatório do motor o traz (Desvios da MOTOR): `from` e `to` em listas.
+    do_relatorio={'steps':[{'index':0,'op':'rename_class','from':[COB],'to':[NOVA]},
+                           {'index':1,'op':'retire_class','from':[FER],'to':[HID],'disposition':'transfer'},
+                           {'index':2,'op':'split_class','from':[HID],'to':['edgv.a_l','edgv.b_l']}]}
+    mudancas={'changes':[{'kind':'class_renamed','class':NOVA,'detail':COB},
+                         {'kind':'class_retired','class':FER,'detail':{'disposition':'transfer','to':HID}},
+                         {'kind':'geometry_changed','class':'edgv.p_p','field':'geom','detail':{'to':'MultiPoint','rule':'wrap'}}]}
+    d1=E.destinos_de_classe(do_sap); d2=E.destinos_de_classe(passos); d3=E.destinos_de_classe(mudancas)
+    d4=E.destinos_de_classe(do_relatorio)
+    check('fase4: o destino das classes pela chave do SAP, pelos passos do roteiro e do relatório e pelos changes',
+          d1[COB]=={'acao':'renomeada','para':[NOVA],'motivo':None} and d1[FER]['acao']=='transferida' and
+          d2[COB]['acao']=='renomeada' and d2[FER]=={'acao':'retirada','para':[],'motivo':'classe extinta na EDGV'} and
+          d2[HID]=={'acao':'dividida','para':['edgv.a_l','edgv.b_l'],'motivo':'dividida pela EDGV'} and
+          d2['edgv.x_a']['acao']=='fundida' and 'edgv.y_a' not in d2 and
+          d4[COB]['para']==[NOVA] and d4[FER]=={'acao':'transferida','para':[HID],'motivo':None} and
+          d4[HID]['para']==['edgv.a_l','edgv.b_l'] and
+          d3[COB]=={'acao':'renomeada','para':[NOVA],'motivo':None} and NOVA not in d3 and
+          d3[FER]=={'acao':'transferida','para':[HID],'motivo':None} and
+          E.destinos_de_classe(dict(passos,**do_sap))==d1 and E.destinos_de_classe({})=={},(d1,d2,d3,d4))
+    check('fase4: o tipo geométrico trocado pelo passo e pelo change',
+          E.geometrias_trocadas(passos)=={'edgv.p_p':{'para':'MultiPoint','regra':'wrap'}}==E.geometrias_trocadas(mudancas),
+          E.geometrias_trocadas(passos))
+    identidade={'total':6,'by_class':{COB:5,FER:1},'reclassified':3,'reclassified_by_class':{COB:{HID:3}},
+                'deprecated':2,'deprecated_by_class':{COB:2},'split':1,'split_by_class':{FER:1},
+                'without_destination':0,'without_destination_by_class':{},'unintegrated':1,'unintegrated_by_class':{COB:1},'sample':[]}
+    m_motor=E.medida_identidade({'losses':{'total':0},'identity':identidade})
+    m_sap=E.medida_identidade({'relatorio':{'identity':identidade}})
+    m_pedido=E.medida_identidade({'reclassificadas':{'total':5,'por_classe':[{'de':COB,'para':HID,'total':5}]},
+                                  'sem_destino':{'total':2,'por_classe':[{'classe':FER,'total':2}]}})
+    m_torta=E.medida_identidade({'identity':dict(identidade,by_class={COB:4})})
+    check('fase4: a medida de identidade do motor (`identity`), do SAP e da forma do pedido',
+          m_motor==m_sap and m_motor['total']==6 and m_motor['por_classe']==[(COB,5),(FER,1)] and
+          m_motor['por_destino']==[(COB,HID,3)] and m_motor['depreciadas_por_classe']==[(COB,2)] and
+          m_motor['divididas_por_classe']==[(FER,1)] and m_motor['nao_integradas']==1 and
+          m_pedido['total']==7 and m_pedido['sem_destino_por_classe']==[(FER,2)] and
+          E.medida_identidade({'identity':dict(identidade,total=0,reclassified=0,deprecated=0,split=0)}) is None and
+          E.medida_identidade({'losses':{'total':3}}) is None,(m_motor,m_pedido))
+    # A forma do SAP 3.66.0 (`identidade.contagem`, Desvios da SERVIDOR na fase 4).
+    sap={'total':5,'mudam_de_classe':4,'reclassificadas':3,'divididas':1,'depreciadas':1,'sem_destino':0,'nao_integradas':0,
+         'perdem_valor':0,'classes_renomeadas':[{'de':COB,'para':NOVA}],
+         'por_classe':[{'classe':HID,'total':4,'para':[{'classe':'edgv.a_l','total':3}],'depreciadas':0,'divididas':1,'sem_destino':0},
+                       {'classe':FER,'total':1,'para':[],'depreciadas':1,'divididas':0,'sem_destino':0}],
+         'nao_integradas_por_classe':[],'por_passo':[],
+         'amostra':[{'passo':1,'op':'split_class','classe':HID,'geocodigo':'g-9','destino':'reclassified','para':'edgv.a_l'},
+                    {'passo':2,'op':'retire_class','classe':FER,'geocodigo':'g-7','destino':'deprecated','para':None}]}
+    m_sap366=E.medida_identidade({'identidade':sap})
+    texto366=E.texto_identidade(m_sap366)
+    fora=E.texto_identidade(E.medida_identidade({'identidade':dict(sap,amostra=[{'classe':'edgv.outra','geocodigo':'g'}])}))
+    check('fase4: a medida da chave `identidade` do SAP 3.66.0: total, por classe, por desfecho, o renome à parte e a amostra do mesmo conjunto',
+          m_sap366['total']==5 and m_sap366['por_classe']==[(HID,4),(FER,1)] and m_sap366['por_destino']==[(HID,'edgv.a_l',3)] and
+          m_sap366['divididas_por_classe']==[(HID,1)] and m_sap366['depreciadas_por_classe']==[(FER,1)] and
+          texto366=='Feições, à parte dos valores: 5 feições saem da classe em que estão ('+HID+': 4; '+FER+': 1): 3 mudam de '
+                    'classe, com a linhagem ('+HID+' para edgv.a_l: 3); 1 se deprecia, com o motivo ('+FER+': 1); 1 se corta em '
+                    'partes ('+HID+': 1). À parte, sem aceite, o renome (a mesma feição e o mesmo geocódigo): '+COB+' para '+NOVA+
+                    '. Nada disso acontece sem o aceite, e cada uma fica no recibo da atualização. Amostra (2 de 5): '+HID+
+                    ' g-9 muda de classe (edgv.a_l); '+FER+' g-7 se deprecia.' and
+          fora.endswith('A amostra que veio não é do mesmo conjunto do total e não se mostra.') and
+          E.medida_identidade({'identidade':dict(sap,total=0,reclassificadas=0,divididas=0,depreciadas=0)}) is None,(m_sap366,texto366))
+    pacote=E.destinos_de_classe({'classes_retiradas':[{'classe':COB,'op':'split_class','para':['edgv.a_l'],'modelo_rev':3},
+                                                      {'classe':FER,'op':'retire_class','para':[],'modelo_rev':3},
+                                                      {'classe':HID,'op':'retire_class','para':['edgv.x_l'],'modelo_rev':3}]})
+    check('fase4: o destino pelo pacote do SAP 3.66.0 (`classes_retiradas`) e a frase das camadas carregadas',
+          pacote=={COB:{'acao':'dividida','para':['edgv.a_l'],'motivo':None},FER:{'acao':'retirada','para':[],'motivo':None},
+                   HID:{'acao':'transferida','para':['edgv.x_l'],'motivo':None}} and
+          E.texto_camadas_carregadas(['a_l','b_l'])=='As feições passaram às camadas a_l, b_l, carregadas com o estilo e o '
+                                                    'menu que o SAP mandou.' and E.texto_camadas_carregadas([])=='',pacote)
+    check('fase4: o por classe que não soma o total não vale (regra 13)',
+          m_torta['por_classe'] is None and m_torta['total']==6,m_torta)
+    ident=E.texto_identidade(m_motor)
+    check('fase4: as feições à parte dos valores, rotuladas, por desfecho e por classe',
+          ident=='Feições, à parte dos valores: 6 feições saem da classe em que estão ('+COB+': 5; '+FER+': 1): 3 mudam de '
+                 'classe, com a linhagem ('+COB+' para '+HID+': 3); 2 se depreciam, com o motivo ('+COB+': 2); 1 se corta em '
+                 'partes ('+FER+': 1). Destas, 1 tem edição deste clone ainda não integrada. Nada disso acontece sem o aceite, '
+                 'e cada uma fica no recibo da atualização.' and E.texto_identidade(None)=='' and
+          '(por classe, não informado)' in E.texto_identidade(m_torta),ident)
+    cabeca=E.texto_perdas(0,0,'Atualizar',True,False,False,m_motor)
+    check('fase4: sem valor perdido e com feição que sai da classe, o cabeçalho pede o aceite pelas feições',
+          cabeca.startswith('Nada mudou ainda. Nenhum valor de edição se perde, mas a revisão nova do modelo muda feições') and
+          'não mandou a medida' not in cabeca and 'não mandou a medida' in E.texto_perdas(0,0),cabeca)
+    relatorio=dict(passos,from_rev=3,to_rev=4,dry_run=True,losses={'total':0,'unintegrated':0},identity=identidade)
+    resumo=E.resumo_relatorio(relatorio)
+    check('fase4: o resumo da simulação do lote diz o destino das classes, o tipo geométrico e as feições',
+          any(l.startswith('Classes: a classe '+COB+' foi renomeada para '+NOVA+'; ') for l in resumo) and
+          'Tipo geométrico: edgv.p_p para MultiPoint (wrap).' in resumo and ident in resumo and
+          any('troca de geometria' in l for l in resumo),resumo)
+    camadas=E.texto_camadas_de_classe({'cobter_massa_dagua_a':{'classe':{'acao':'renomeada','de':COB,'para':[NOVA]}},
+                                      'infra_ferrovia_l':{'classe':{'acao':'retirada','de':FER,'para':[]},'remover':True},
+                                      'p_p':{'geometria':{'de':'Point','para':'MultiPoint'},'recriada':True},
+                                      'q_a':{'precisao':{'de':'source','para':'degrees7-v1'}},
+                                      'r_a':{'classe':{'acao':'retirada','de':'edgv.r_a','para':[]},'recusa':'parada'}})
+    check('fase4: a frase das camadas que seguiram a classe, saíram, se recriaram ou mudaram de precisão',
+          'A camada cobter_massa_dagua_a segue: a classe '+COB+' foi renomeada para '+NOVA in camadas and
+          'A camada infra_ferrovia_l saiu do projeto: a classe '+FER+' saiu do modelo.' in camadas and
+          'A camada p_p foi recriada com o tipo geométrico novo (Point para MultiPoint).' in camadas and
+          'passou à precisão degrees7-v1' in camadas and 'r_a' not in camadas,camadas)
+    parada=E.texto_classe_saiu_pendente('infra_ferrovia_l',FER,{'acao':'transferida','para':[HID]},4)
+    check('fase4: a camada com edição cuja classe saiu diz o que houve, que nada se grava e a saída',
+          'O modelo do clone (r4) mudou a classe da camada infra_ferrovia_l: a classe '+FER+' saiu do modelo, e as feições '
+          'passaram para '+HID+'.' in parada and 'nada se grava em classe que deixou de existir' in parada and
+          'Saída:' in parada,parada)
+    linha={'papel':'lote','classes_destino':do_sap['classes_destino']}
+    check('fase4: a coluna do Gerente diz as classes renomeadas e as que saíram, e o fim da subida diz o que conferir',
+          E.coluna_classes(linha)=='renomeadas: '+COB+' para '+NOVA+'; saíram: '+FER+' (retirada e transferida em '+HID+')' and
+          E.coluna_classes({'papel':'lote'})=='' and
+          E.coluna_classes(linha)!=E.coluna_classes({'papel':'lote','classes_destino':[]}),E.coluna_classes(linha))
+    # A linha da publicação do SAP 3.66.0 (`identidade`: o que o SAP acompanhou e o que ficou para trás).
+    publicacao={'id':31,'estado':'publicada','rotulo_para':'EDGV 0.22.0','modelo_rev_para':4,'pedida_em':'2026-12-13T15:00:00Z',
+                'identidade':{'mudam_de_classe':5,'renomeadas':5,'reclassificadas':0,'sem_destino':0,
+                              'acompanhado':{'renomes':[{'de':COB,'para':NOVA}],'camadas':1,'estilos':2,'definicoes':3,
+                                             'para_tras':[{'tabela':'public.layer_styles','id':7,'nome':'padrao','classe':COB,
+                                                           'motivo':'abra a camada pelo nome novo e salve o estilo de novo'}]},
+                              'avisos_retirada':[{'classe':FER,'o_que_fazer':'A classe '+FER+' sai do modelo e é camada de 1 subfase(s).'}]}}
+    gerente=E.texto_classes_para_o_gerente(publicacao)
+    base=E.texto_publicacao({'modelo_rev':4,'rotulo':'EDGV 0.22.0','publicacoes':[publicacao]})
+    check('fase4: o Acompanhar Versionamento diz a classe renomeada, o que o SAP acompanhou, o que ficou para trás e o aviso',
+          gerente=='Classes do modelo: a classe '+COB+' foi renomeada para '+NOVA+'. O SAP passou ao nome novo 1 camada(s), '
+                   '2 estilo(s) e 3 definição(ões) (menus, regras, temas, apelidos, colunas ocultas e fluxos). Ficou para o '
+                   'gerente: public.layer_styles nº 7 "padrao" ('+COB+'): abra a camada pelo nome novo e salve o estilo de novo. '
+                   'A classe '+FER+' sai do modelo e é camada de 1 subfase(s).' and gerente in base and
+          E.texto_classes_para_o_gerente({'estado':'publicada'})=='',(gerente,base))
+    dados=E.perda_da_linha({'id':9,'perdas_nao_integradas_medidas':0,'ja_aceita_na_base':{'total':0},
+                            'identidade':{'total':6,'mudam_de_classe':6,'reclassificadas':6,'por_classe':[]}})
+    check('fase4: a linha da trilha leva a medida de identidade ao diálogo do lote',
+          (E.medida_identidade(dados) or {}).get('total')==6,dados)
+    # Achado 9 da revisão cruzada: a recusa repetida com os mesmos valores e outra identidade
+    # (o campo criou mais uma feição na classe que saiu) é medida nova; a amostra não conta.
+    def recusa(n,amostra):
+        return {'perdas':{'total':2,'por_classe':[{'classe':COB,'total':2}]},
+                'identidade':{'total':n,'mudam_de_classe':n,'sem_destino':n,'nao_integradas':n-2,
+                              'por_classe':[{'classe':FER,'total':n,'sem_destino':n}],
+                              'amostra':[{'classe':FER,'geocodigo':'g-'+str(i),'destino':'sem_destino'} for i in amostra]}}
+    a,b,c=recusa(3,[1,2]),recusa(4,[1,2]),recusa(3,[2,3])
+    check('fase4: a medida que decide perguntar de novo inclui a identidade, sem a amostra (achado 9)',
+          E.medida_da_perda(a)==E.medida_da_perda(b) and E.medida_para_comparar(a)!=E.medida_para_comparar(b)
+          and E.medida_para_comparar(a)==E.medida_para_comparar(c),(E.medida_para_comparar(a),E.medida_para_comparar(b)))
+    consulta={'classe':HID,'geocodigo':'g-2','estado':None,
+              'linhagem':{'antecessoras':[{'classe':COB,'geocodigo':'g-1','tipo':'other'}],'sucessoras':[]}}
+    check('fase4: a consulta da feição diz a antecessora e a sucessora da migração, e a atribuição `model`',
+          Q.resumo(consulta)==HID+' · g-2 · sem evento de qualidade · antecessora '+COB+' g-1' and
+          Q.ATRIBUICOES.get('model')=='migração do modelo',Q.resumo(consulta))
+
+
 def rodar():
     RESULTS.clear()
     m=carregar()
     for nome,funcao in (('fase3',lambda:provar_fase3(m['evolucao'])),
+                        ('fase4',lambda:provar_fase4(m['evolucao'],m['qualidade'])),
                         ('fase2',lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model'])),
                         ('frases',lambda:provar_frases(m['evolucao'])),
                         ('kinds',lambda:provar_kinds(m['evolucao'])),
@@ -939,6 +1106,23 @@ def degradacoes(m):
     yield 'rodada 2: a medida do aceite pela revisão inteira (a entrega de 2026-12-13)',E,'medida_do_aceite',r1(E.medida_do_aceite)
     yield 'rodada 2: a informação da base calada',E,'texto_perda_da_base',lambda base,gerente=False:''
     yield 'rodada 2: a linha da trilha do SAP ignorada',E,'perda_da_linha',lambda linha:None
+    yield 'fase4: a chave classes_destino ignorada',E,'destinos_de_classe',\
+        (lambda orig:lambda fonte:orig({k:v for k,v in (fonte or {}).items() if k!='classes_destino'}
+                                       if isinstance(fonte,dict) else fonte))(E.destinos_de_classe)
+    yield 'fase4: só a chave do SAP, sem os passos do roteiro',E,'_destino_do_passo',lambda passo:[]
+    yield 'fase4: a medida de identidade ignorada (a 4.12.0)',E,'medida_identidade',lambda fonte:None
+    yield 'fase4: o por classe da identidade sem a regra 13',E,'_por_classe_valido',lambda pares,total:pares
+    yield 'fase4: o class_renamed lido com o nome novo como origem',E,'destinos_de_classe',\
+        (lambda orig:lambda fonte:{(k if k!='edgv.cobter_massa_dagua_a' else 'edgv.cobter_massa_agua_a'):v
+                                   for k,v in orig(fonte).items()})(E.destinos_de_classe)
+    yield 'fase4: as camadas da classe caladas',E,'texto_camadas_de_classe',lambda relidas:''
+    yield 'fase4: a saída da camada parada calada',E,'texto_classe_saiu_pendente',lambda camada,classe,destino,rev=None:'parada'
+    yield 'fase4: a coluna sem as classes mexidas',E,'classes_mexidas',lambda linha:''
+    yield 'fase4: o Acompanhar sem as classes da publicação',E,'texto_classes_para_o_gerente',lambda linha:''
+    yield 'fase4: a forma do SAP 3.66.0 ignorada',E,'_medida_do_sap',lambda sap:{'total':0}
+    yield 'fase4: a amostra da identidade calada',E,'_texto_amostra',lambda medida:''
+    yield 'fase4: as camadas carregadas caladas',E,'texto_camadas_carregadas',lambda nomes:''
+    yield 'fase4: a consulta sem antecessora nem sucessora',Q,'parentes',lambda consulta:''
     yield 'rodada 3: unintegrated_by_class ignorado',E,'_contagem_por_classe',\
         (lambda orig:lambda valor:None if isinstance(valor,dict) and valor and all(isinstance(n,int) for n in valor.values())
          and sum(valor.values())==3 else orig(valor))(E._contagem_por_classe)
@@ -1114,7 +1298,7 @@ def main():
                 restaurar=lambda modulo=modulo,atributo=atributo,original=original:setattr(modulo,atributo,original)
             try:
                 RESULTS.clear()
-                for funcao in (lambda:provar_fase3(m['evolucao']),
+                for funcao in (lambda:provar_fase3(m['evolucao']),lambda:provar_fase4(m['evolucao'],m['qualidade']),
                                lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model']),
                                lambda:provar_frases(m['evolucao']),
                                lambda:provar_kinds(m['evolucao']),

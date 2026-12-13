@@ -20,7 +20,7 @@ SCENARIOS=('arvore_e_teclado','justificativa_ao_descartar','mudar_decisao','amba
            'editar_no_mapa','validacao_bloqueia','aplicar_filtrados','revisado_persistente','divergencia_e_previa',
            'presenca','somente_leitura','recibo','painel_encaixado','resultado_composto','mudou_ao_redor',
            'finalizar_pelo_painel','composto_automatico','divergencia_por_classe','presenca_ao_iniciar',
-           'motivos_do_complementar','revisao_so_nas_etapas_de_revisao')
+           'motivos_do_complementar','revisao_so_nas_etapas_de_revisao','lado_como_foi_gravado','lado_gravado_na_depreciacao')
 
 COBTER='cobter_massa_dagua_a'
 DRENAGEM='elemnat_trecho_drenagem_l'
@@ -1695,3 +1695,141 @@ def revisao_so_nas_etapas_de_revisao(c):
           resultado[1]==calado and resultado[6]==calado,resultado)
     check('Revisão, Correção, Revisão/Correção e Revisão final sem a grade: o aviso na barra e no log',
           all(avisa(resultado[t]) for t in (2,3,4,5)),resultado)
+
+
+# Fase 4 (D2 da prova ponta a ponta da MOTOR) ---------------------------------------------
+
+def lado_como_foi_gravado(c):
+    """O lado gravado FORA da depreciação (o caso do colapso no `degrees7`; aqui, um MultiPoint numa
+    classe Point, sem conflito de linhagem): a sessão traz a minha edição com a geometria COMO FOI GRAVADA (MultiPoint de duas partes numa classe que
+    virou Point) e a lista em `geometry_as_recorded` (contrato-sap.md, seção 28). O painel
+    desenha e compara sem estourar, marca o lado e explica; "usar este lado" na geometria e a
+    minha edição inteira recusam antes de enviar, com a saída; "Editar no mapa" abre uma feição
+    por parte, recusa enquanto houver duas e grava o Point que sobra.
+
+    Como reprova a 4.13.0: o painel não dizia nada do lado gravado e mandava a minha edição como
+    está (o motor recusava com a frase dele); "Editar no mapa" abria a camada Point VAZIA (a
+    camada temporária recusava o MultiPoint em silêncio); e a geometria de duas partes virava,
+    em silêncio, a primeira parte (`convertToSingleType`)."""
+    from SAP_Operador.modules.versionamento.conflitos import dialogo
+    check=c.check; estado=c.estado
+    fid=novo_id()
+    def ponto(descricao,geometry):
+        return {'id':fid,'properties':{'descricao':descricao,'subfase_id':7,'situacao_correcao':None,'justificativa':None},
+                'geometry':geometry}
+    gravada={'type':'MultiPoint','coordinates':[[-50.99,-29.995],[-50.98,-29.99]]}
+    item={'dataset':'aux_revisao_p','feature_id':fid,'status':'conflict',
+          'conflicts':[{'field':'descricao','reason':'concurrent_update:descricao','kind':'concurrent_update'}],
+          'base':ponto('ponto',{'type':'Point','coordinates':[-50.99,-29.995]}),
+          'ours':ponto('ponto do lote',{'type':'Point','coordinates':[-50.99,-29.995]}),
+          'theirs':ponto('ponto da atividade',copy.deepcopy(gravada)),'result':None,
+          'geometry_as_recorded':['theirs'],'ours_meta':dict(OUTRO_META)}
+    visto={}
+    try:
+        dialog=abrir(c,[item]); dialog.open(); esperar(100)
+        visto['abriu']=dialog.shown is not None
+    except Exception as error:
+        check('o painel abre o item com o lado de outro tipo geométrico sem estourar',False,repr(error)); return
+    check('o painel abre o item com o lado de outro tipo geométrico sem estourar',visto['abriu'])
+    texto=dialog.reasons.text()
+    check('o lado gravado aparece marcado e explicado, com a saída',
+          'aparece como foi gravada' in texto and 'minha edição' in texto and 'Editar no mapa' in texto,texto)
+    linha=dialog.rows.index('$geometry'); celula=dialog.fields.item(linha,dialogo.SIDE_COLUMNS['mine'])
+    check('a célula da geometria da minha edição diz que está como foi gravada',
+          celula is not None and celula.text().endswith(getattr(dialogo,'RECORDED_CELL','(como foi gravada; não cabe na classe)')),
+          celula.text() if celula is not None else None)
+    try:
+        dialog.set_choice('$geometry','mine'); recusou=None
+    except ValueError as error:
+        recusou=str(error)
+    check('"usar este lado" na geometria gravada recusa, com a saída',recusou is not None and 'Editar no mapa' in recusou,recusou)
+    antes=len(resolves(c))
+    try:
+        dialog.decide('mine',reason='minha edição conferida',ask=False); recusa_inteira=None
+    except Exception as error:
+        recusa_inteira=str(error)
+    check('a minha edição inteira recusa antes de enviar, com a saída',
+          recusa_inteira is not None and 'Editar no mapa' in recusa_inteira and len(resolves(c))==antes,(recusa_inteira,len(resolves(c))-antes))
+    # A origem da geometria no resultado é a minha edição (a gravada), como a escolha padrão do
+    # campo que só eu mudei: "Editar no mapa" parte dela.
+    dialog.sources['$geometry']='mine'
+    edit=dialog.edit_on_map(); layer=edit.layer
+    feicoes=[f.id() for f in layer.getFeatures()]
+    check('"Editar no mapa" da geometria gravada abre uma feição por parte na camada do tipo da classe',len(feicoes)==2,len(feicoes))
+    edit.finish(True)
+    check('"Usar esta geometria" com duas partes recusa (a classe aceita uma parte só) e nada vira resultado',
+          'uma parte só' in dialog.notice.text() and dialog.sources.get('$geometry')!='edit',dialog.notice.text())
+    edit=dialog.edit_on_map(); layer=edit.layer
+    sobra=[f.id() for f in layer.getFeatures()]
+    for fid_parte in sobra[1:]: layer.deleteFeature(fid_parte)
+    edit.finish(True)
+    dialog.reason.setText(dialog.reason.text()+'ponto conferido na imagem'); enviados=len(resolves(c)); dialog.guard(dialog.record)
+    decisao=estado.decisoes[-1] if len(resolves(c))>enviados else {}
+    geometria=(decisao.get('result') or {}).get('geometry') or {}
+    check('o resultado com a geometria corrigida (Point) grava',geometria.get('type')=='Point',(geometria,dialog.notice.text()))
+    dialog.reject()
+
+
+def lado_gravado_na_depreciacao(c):
+    """O caso provado ponta a ponta: a feição editada e não integrada que a revisão cortou por
+    partes chega como `deprecate_update` (a raiz a depreciou, o clone a editou), com a minha edição
+    como foi gravada em `geometry_as_recorded`. O painel mostra a geometria gravada (célula e
+    prévia), para o operador ver o que refazer, e diz a saída da depreciação ("Aceitar a
+    depreciação" e refazer nas sucessoras), sem mandar a "Editar no mapa", que fica desligado.
+    No conflito de depreciação sem `only_absent` (afins), o motor recusa 409 com a frase de
+    `lineage_ops.resolution_refusal` toda resolução que mantém a feição, mesmo com a geometria
+    corrigida; a feição ausente grava.
+
+    Como reprova o código anterior: a explicação mandava "Editar no mapa" (a saída que o motor
+    recusa na depreciação), e a célula dizia "não cabe na classe", sem a saída da depreciação."""
+    from SAP_Operador.modules.versionamento.conflitos import dialogo
+    check=c.check; estado=c.estado
+    gravada={'type':'MultiPoint','coordinates':[[-50.99,-29.995],[-50.98,-29.99]]}
+    def item_dep(only_absent):
+        fid=novo_id()
+        def ponto(descricao,geometry):
+            return {'id':fid,'properties':{'descricao':descricao,'subfase_id':7,'situacao_correcao':None,'justificativa':None},
+                    'geometry':geometry}
+        item={'dataset':'aux_revisao_p','feature_id':fid,'status':'conflict',
+              'conflicts':[{'field':'$feature','reason':'deprecate_update','kind':'deprecate_update',
+                            'message':'A feição foi depreciada no lote.'}],
+              'base':ponto('ponto',{'type':'Point','coordinates':[-50.99,-29.995]}),'ours':None,
+              'theirs':ponto('ponto da atividade',copy.deepcopy(gravada)),'result':None,
+              'geometry_as_recorded':['theirs'],'ours_meta':dict(OUTRO_META)}
+        if only_absent: item['only_absent']=True
+        return item
+    dep=item_dep(True); afim=item_dep(False)
+    dialog=abrir(c,[dep,afim]); dialog.open(); esperar(100)
+    dialog.select_item(dep['dataset'],dep['feature_id']); esperar(50)
+    texto=dialog.reasons.text()
+    check('na depreciação, a explicação diz a saída da depreciação e não manda a "Editar no mapa"',
+          'depreciou a feição' in texto and 'Aceitar a depreciação' in texto and 'Editar no mapa' not in texto,texto)
+    linha=dialog.rows.index('$geometry'); celula=dialog.fields.item(linha,dialogo.SIDE_COLUMNS['mine'])
+    sufixo=getattr(dialogo,'RECORDED_CELL_DEPRECATION','(como foi gravada; a depreciação a descarta: refaça nas sucessoras)')
+    check('a célula mostra a geometria gravada e a saída da depreciação',
+          celula is not None and celula.text().endswith(sufixo) and not celula.text().startswith('(feição ausente)'),
+          celula.text() if celula is not None else None)
+    banda=dialog.preview.view.bands.get('mine') if getattr(dialog.preview,'view',None) is not None else None
+    desenhada=banda.asGeometry() if banda is not None else None
+    check('a prévia desenha a geometria gravada (as duas partes), para o operador ver o que refazer',
+          desenhada is not None and not desenhada.isEmpty() and len(list(desenhada.vertices()))==2,
+          None if desenhada is None else desenhada.asWkt(6))
+    check('"Editar no mapa" fica desligado e "Aceitar a depreciação" à mostra',
+          not dialog.editMap.isEnabled() and dialog.deprecation.isVisibleTo(dialog),
+          (dialog.editMap.isEnabled(),dialog.deprecation.isVisibleTo(dialog)))
+    # O afim sem `only_absent`: o motor recusa manter a feição, mesmo com a geometria corrigida.
+    corrigida=copy.deepcopy(afim['theirs']); corrigida['geometry']={'type':'Point','coordinates':[-50.99,-29.995]}
+    antes=len(estado.resolucoes_recusadas)
+    try:
+        dialog.resolver.resolve(afim,'edit','geometria corrigida',edited=corrigida); recusa=None
+    except Exception as error:
+        recusa=str(error)
+    check('depreciação: a resolução que mantém a feição com a geometria corrigida volta com a recusa do motor e a saída',
+          recusa is not None and 'Aceite a depreciação' in recusa and len(estado.resolucoes_recusadas)==antes+1,recusa)
+    enviados=len(resolves(c))
+    dialog.select_item(dep['dataset'],dep['feature_id']); esperar(50)
+    dialog.guard(lambda:dialog.decide('absent',reason='depreciação aceita; refaço nas sucessoras',ask=False))
+    decisao=estado.decisoes[-1] if len(resolves(c))>enviados else {}
+    check('"Aceitar a depreciação" grava a feição ausente',
+          decisao.get('delete') is True and decisao.get('result') is None,(decisao,dialog.notice.text()))
+    dialog.reject()

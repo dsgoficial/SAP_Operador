@@ -64,13 +64,18 @@ pacote não se relê depois da subida).
   Atualizar; o Finalizar com perda não aceita (aviso, nada muda, a atividade segue) e
   aceita com a medida que mudou na aplicação (o diálogo reabre com a medida nova).
   Degradações: `roteiro` e `remedir`.
+
+- Fase 4 (classe e geometria, 4.13.0): `classe_renomeada`, `classe_retirada`,
+  `classe_dividida`, `geometria_trocada` e `precisao_quantizada`; ver a docstring de
+  cada uma. Degradações: `destino`, `identidade`, `geometria` e `precisao`.
 """
 import copy
 import os
 from types import SimpleNamespace
 
 SCENARIOS=('recarga_campos','classe_recebida','campo_virtual','merge_aberto','decidir_de_novo',
-           'perda_atualizar','perda_dominio','perda_finalizar','perda_base')
+           'perda_atualizar','perda_dominio','perda_finalizar','perda_base',
+           'classe_renomeada','classe_retirada','classe_dividida','geometria_trocada','precisao_quantizada')
 
 COBTER='cobter_massa_dagua_a'
 NOVA='infra_nova_p'
@@ -86,6 +91,13 @@ def run(name,check,log,context):
         except AssertionError as error:
             falhas.append(str(error))
     c=SimpleNamespace(check=ver,log=log,**context)
+    # Diagnóstico do cenário que trava: `SAP_PROVA_DESPEJO=<segundos>` despeja as pilhas
+    # de todas as threads em `SAP_PROVA_DESPEJO_ARQUIVO` e encerra.
+    if os.environ.get('SAP_PROVA_DESPEJO'):
+        import faulthandler
+        destino=open(os.environ.get('SAP_PROVA_DESPEJO_ARQUIVO') or os.devnull,'w')
+        faulthandler.dump_traceback_later(int(os.environ['SAP_PROVA_DESPEJO']),exit=True,file=destino)
+        faulthandler.enable(file=destino,all_threads=True)
     globals()[name](c)
     if falhas:
         raise AssertionError('{0} verificação(ões) falharam: {1}'.format(len(falhas),' | '.join(falhas)[:3000]))
@@ -184,6 +196,18 @@ def degradar(nome):
     elif nome=='remedir':
         from SAP_Operador.modules.versionamento import evolucao
         evolucao.medida_da_perda=lambda dados:(0,[])
+    elif nome=='destino':
+        # O plugin sem o destino das classes: nem o relatório, nem o pacote, nem a lista.
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao.destinos_de_classe=lambda fonte:{}
+        versioning.class_fate=lambda service,repo,dataset,datasets=():{'acao':'retirada','para':[],'motivo':None}
+    elif nome=='identidade':
+        from SAP_Operador.modules.versionamento import evolucao
+        evolucao.medida_identidade=lambda fonte:None
+    elif nome=='geometria':
+        versioning.DsgVersioningProvider._geometry_moved=lambda self,spec:None
+    elif nome=='precisao':
+        versioning.DsgVersioningProvider._degrees7=lambda self:False
     elif nome=='chegada':
         from SAP_Operador.modules.versionamento import evolucao
         RemoteSapCtrl.cloneDatasets=lambda self:None
@@ -787,7 +811,10 @@ def _dialogo_real(painel_mod,visto,motivos):
                                       for col in range(dialog.sample.columnCount())] for r in range(dialog.sample.rowCount())]
                                      if getattr(dialog,'sample',None) is not None and not dialog.sample.isHidden() else [],
                           'legenda':dialog.sampleLabel.text() if getattr(dialog,'sampleLabel',None) is not None else '',
-                          'base':dialog.baseInfo.text() if getattr(dialog,'baseInfo',None) is not None and not dialog.baseInfo.isHidden() else ''})
+                          'base':dialog.baseInfo.text() if getattr(dialog,'baseInfo',None) is not None and not dialog.baseInfo.isHidden() else '',
+                          # Fase 4: as feições que mudam de classe e as sem destino (4.13.0).
+                          'identidade':(lambda l:l.text() if l is not None and not l.isHidden() else '')(
+                              dialog.findChild(QtWidgets.QLabel,'modelLossIdentity'))})
             motivo=motivos.pop(0) if motivos else None
             if motivo is None:
                 next(b for b in dialog.findChildren(QtWidgets.QPushButton) if b.objectName()=='modelLossReject').click()
@@ -1140,3 +1167,327 @@ def perda_base(c):
     c.check('rodada 3: o aviso de regra de topologia aparece na frase da subida, como aviso que não bloqueia',
             'Aviso de regra (não bloqueia): a regra R-12 lê o campo tipo_massa_dagua, do qual a revisão tira o código 2 '
             '(regra R-12; '+COBTER+'.'+TIPO+'; código 2).' in texto,texto)
+
+
+# Fase 4 (classe e geometria, 4.13.0) ------------------------------------------------
+
+RENOMEADA='cobter_massa_agua_a'
+EXTRA='infra_extra_p'
+LAGOS='cobter_lago_a'; REPRESAS='cobter_represa_a'
+MOTIVO_F4='A EDGV 0.22.0 tira a classe, e as feições ficam depreciadas com o motivo'
+
+
+def _mensagens(c,antes):
+    return ' '.join(m['texto'] for m in c.log['mensagens'][antes:])
+
+
+def _atualizar(c):
+    return c.ctrl.settleUpdate(c.sap.updateVersionedActivity(None,onSettled=c.ctrl.settleUpdate))
+
+
+def classe_renomeada(c):
+    """`rename_class` com a camada aberta e edição não salva. A subida renomeia
+    `cobter_massa_dagua_a` para `cobter_massa_agua_a` (o `class_id` fica; o SAP manda
+    `classes_destino` e renomeia a camada do pacote). Confere: a camada é a MESMA, com
+    o nome novo, o estilo (a opacidade posta antes) e a edição não salva; a mensagem diz
+    o renome; o salvamento grava na classe nova (nada vai à de nome velho); descartado o
+    buffer, a camada passa ao endereço novo com o mesmo estilo. Reprova a 4.12.0 (a camada
+    perde a classe: nome velho, leitura 404, salvamento na classe que não existe) e a
+    degradação `destino` (o plugin não lê o destino das classes)."""
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    from SAP_Operador.modules.versionamento import provider as versioning
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado
+    c.ctrl.sapActivity=c.sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    layer=camada(c.project,COBTER)
+    if layer is None: return c.check('a camada abre',False)
+    layer.setOpacity(0.37)
+    indice=layer.fields().indexOf('nome'); fid1=fid_de(layer,e.f1); total=layer.featureCount()
+    c.check('edição começa',layer.startEditing() and layer.changeAttributeValue(fid1,indice,'Lago A renomeado'))
+    e.rev_lote=2; e.rev_base=2
+    # A forma da MOTOR (Desvios da fase 4): `class` é o nome novo, e `detail` diz o velho.
+    e.mudancas_modelo=[{'kind':'class_renamed','class':RENOMEADA,'field':None,'destructive':True,'step':0,'detail':COBTER}]
+    e.passos_modelo=[{'index':0,'op':'rename_class','from':COBTER,'to':RENOMEADA}]
+    e.ao_subir=lambda est:est.renomear_classe(COBTER,RENOMEADA)
+    antes=len(c.log['mensagens'])
+    resposta=_atualizar(c)
+    texto=(resposta.get('mensagem') or '')+' '+_mensagens(c,antes)
+    c.check('o clone sobe e a MESMA camada segue a classe: nome novo, estilo e edição não salva',
+            resposta.get('atualizado') and e.rev_clone==2 and c.project.mapLayer(layer.id()) is layer and
+            layer.name()==RENOMEADA and abs(layer.opacity()-0.37)<1e-9 and layer.isModified() and
+            layer.getFeature(fid1).attribute('nome')=='Lago A renomeado' and layer.featureCount()==total,
+            (resposta.get('atualizado'),layer.name(),layer.opacity(),layer.isModified(),texto[:600]))
+    c.check('a mensagem diz o renome e que o estilo, o menu e a edição continuam',
+            'a classe '+COBTER+' foi renomeada para '+RENOMEADA in texto and 'a edição não salva continuam' in texto,texto)
+    ok=layer.commitChanges(False)
+    gravado=((e.features.get(RENOMEADA,{}).get(e.f1) or {}).get('properties') or {}).get('nome')
+    c.check('o salvamento grava na classe de nome novo, e nada vai à de nome velho',
+            ok and gravado=='Lago A renomeado' and not e.salvamentos_recusados,
+            (ok,gravado,layer.commitErrors(),[s['dataset'] for s in e.salvamentos_recusados]))
+    painel_mod.reload_layers([layer])
+    c.check('salvo o buffer, a camada passa ao endereço novo, com o mesmo estilo',
+            versioning.parse_uri(layer.source())['dataset']==RENOMEADA and layer.isValid() and
+            abs(layer.opacity()-0.37)<1e-9 and layer.featureCount()==total,
+            (layer.source(),layer.isValid(),layer.opacity()))
+    c.check('o pacote relido traz a camada com o nome novo (o menu e o estilo do SAP)',
+            RENOMEADA in c.ctrl.getActivityLayerNames() and COBTER not in c.ctrl.getActivityLayerNames(),
+            c.ctrl.getActivityLayerNames())
+
+
+def classe_retirada(c):
+    """`retire_class` de duas classes abertas: `cobter_massa_dagua_a`, com edição não
+    salva, e `infra_extra_p`, sem edição. As 4 feições ficam sem destino (regra 15): o SAP
+    pede o aceite sem valor perdido, e o diálogo mostra as feições à parte, por classe,
+    coerentes com o total. Aceito, a camada sem edição sai do projeto dizendo por quê; a
+    com edição fica, e o salvamento recusa ANTES de enviar, com a saída; descartada a
+    edição, ela sai. Reprova a 4.12.0 (o diálogo diz que o SAP não mandou a medida, a
+    camada sem classe fica no projeto, o salvamento vai ao serviço) e as degradações
+    `identidade` e `destino`."""
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado
+    e.acrescentar_classe({'name':EXTRA,'geometry_type':'Point','srid':4674,'z':False,
+                          'fields':[{'name':'nome','kind':'text','nullable':True}]},
+                         [{'id':'00000000-0000-4000-8000-00000000b001','properties':{'nome':'Marco'},
+                           'geometry':{'type':'Point','coordinates':[-50.97,-29.99]}}])
+    e.camadas_extra=[{'schema':'edgv','nome':EXTRA}]
+    c.ctrl.sapActivity=c.sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    layer=camada(c.project,COBTER); extra=camada(c.project,EXTRA)
+    if layer is None or extra is None: return c.check('as camadas abrem',False,[l.name() for l in c.project.mapLayers().values()])
+    extra_id=extra.id()
+    indice=layer.fields().indexOf('nome'); fid1=fid_de(layer,e.f1)
+    c.check('edição começa',layer.startEditing() and layer.changeAttributeValue(fid1,indice,'Lago A sem classe'))
+    # A forma da SERVIDOR (3.66.0): o destino vem dos passos do relatório e do pacote relido
+    # (`classes_retiradas`), sem `classes_destino`.
+    e.rev_lote=2; e.rev_base=2
+    e.mudancas_modelo=[{'kind':'class_retired','class':COBTER,'field':None,'destructive':True,'step':0,'detail':{'disposition':'deprecate'}},
+                       {'kind':'class_retired','class':EXTRA,'field':None,'destructive':True,'step':1,'detail':{'disposition':'deprecate'}}]
+    e.passos_modelo=[{'index':0,'op':'retire_class','class':COBTER,'disposition':'deprecate','reason':'classe extinta na EDGV 0.22.0'},
+                     {'index':1,'op':'retire_class','class':EXTRA,'disposition':'deprecate','reason':'classe extinta na EDGV 0.22.0'}]
+    # A chave `identidade` do SAP 3.66.0 (`identidade.contagem`): a retirada `deprecate` deprecia.
+    e.identidade_modelo={'total':4,'mudam_de_classe':0,'reclassificadas':0,'divididas':0,'depreciadas':4,'sem_destino':0,
+                         'nao_integradas':1,'perdem_valor':0,'classes_renomeadas':[],
+                         'por_classe':[{'classe':COBTER,'total':3,'para':[],'depreciadas':3,'divididas':0,'sem_destino':0},
+                                       {'classe':EXTRA,'total':1,'para':[],'depreciadas':1,'divididas':0,'sem_destino':0}],
+                         'nao_integradas_por_classe':[{'classe':COBTER,'total':1}],'por_passo':[],
+                         'amostra':[{'passo':0,'op':'retire_class','classe':COBTER,'geocodigo':e.f1,'destino':'deprecated','para':None}]}
+
+    def retirar(est):
+        est.retirar_classe(COBTER); est.retirar_classe(EXTRA,aposentada=True)
+        est.classes_retiradas=[{'classe':'edgv.'+COBTER,'op':'retire_class','para':[],'modelo_rev':2},
+                               {'classe':'edgv.'+EXTRA,'op':'retire_class','para':[],'modelo_rev':2}]
+        est.o_que_fazer=('Nenhuma classe desta atividade segue no modelo (revisão r2): elas ficam só de leitura no clone. '
+                         'O operador finaliza o que já fez, ou o gerente reinicia a atividade.')
+    e.ao_subir=retirar
+    visto=[]
+    desfazer=_dialogo_real(painel_mod,visto,[MOTIVO_F4])
+    antes=len(c.log['mensagens'])
+    try:
+        resposta=_atualizar(c)
+    finally:
+        desfazer()
+    texto=(resposta.get('mensagem') or '')+' '+_mensagens(c,antes)
+    identidade=visto[0].get('identidade','') if visto else ''
+    c.check('o diálogo pede o aceite pelas feições sem destino, sem dizer que falta a medida',
+            len(visto)==1 and visto[0]['cabeca'].startswith('Nada mudou ainda. Nenhum valor de edição se perde, mas a revisão '
+                                                           'nova do modelo muda feições') and
+            'não mandou a medida' not in visto[0]['cabeca'],visto)
+    c.check('as feições sem destino à parte, por classe, somando o total (regras 13 e 15)',
+            '4 feições saem da classe em que estão ('+COBTER+': 3; '+EXTRA+': 1): 4 se depreciam, com o motivo ('+COBTER+
+            ': 3; '+EXTRA+': 1). Destas, 1 tem edição deste clone ainda não integrada.' in identidade and
+            'Amostra (1 de 4): '+COBTER+' '+e.f1+' se deprecia.' in identidade,identidade)
+    c.check('aceito, o clone sobe com o motivo',resposta.get('atualizado') and e.rev_clone==2 and
+            e.aceites==[{'origem':'atualizar','aceitar_perda':{'motivo':MOTIVO_F4}}],(resposta.get('atualizado'),e.aceites))
+    c.check('a camada sem edição sai do projeto, e a mensagem diz por quê',
+            c.project.mapLayer(extra_id) is None and
+            'A camada '+EXTRA+' saiu do projeto: a classe '+EXTRA+' saiu do modelo (classe extinta na EDGV 0.22.0).' in texto,
+            ([l.name() for l in c.project.mapLayers().values()],texto[:900]))
+    c.check('a camada com edição fica, e a mensagem diz que nada se grava nela e a saída',
+            c.project.mapLayer(layer.id()) is layer and layer.isModified() and
+            'nada se grava em classe que deixou de existir' in texto and 'Saída:' in texto,texto[:900])
+    salvos=len(e.saves)
+    ok=layer.commitChanges(False)
+    recusa=str(getattr(layer.dataProvider(),'_refusal',None) or '')
+    c.check('o salvamento recusa ANTES de enviar, com a saída, e nada vai ao serviço',
+            not ok and len(e.saves)==salvos and not e.salvamentos_recusados and 'antes de enviar' in recusa and 'Saída:' in recusa,
+            (ok,len(e.saves)-salvos,len(e.salvamentos_recusados),recusa[:500]))
+    layer.rollBack()
+    lid=layer.id()
+    painel_mod.reload_layers([layer])
+    c.check('descartada a edição, a camada sai do projeto',c.project.mapLayer(lid) is None,
+            [l.name() for l in c.project.mapLayers().values()])
+
+
+def classe_dividida(c):
+    """`split_class` com a camada aberta e sem edição: `cobter_massa_dagua_a` se divide em
+    `cobter_lago_a` (f1, f2) e `cobter_represa_a` (f3), com o estilo do SAP para cada uma.
+    As 3 feições mudam de classe (regra 15), e o diálogo as mostra à parte, por destino.
+    Aceito: a camada de origem sai, e as de destino carregam com as feições e o estilo que
+    o SAP mandou. Reprova a 4.12.0 e a degradação `identidade`."""
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    from qgis.core import QgsWkbTypes
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado
+    c.ctrl.sapActivity=c.sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    layer=camada(c.project,COBTER)
+    if layer is None: return c.check('a camada abre',False)
+    lid=layer.id()
+    e.rev_lote=2; e.rev_base=2
+    e.mudancas_modelo=[{'kind':'identity_changed','class':COBTER,'field':None,'destructive':True,'step':0}]
+    e.passos_modelo=[{'index':0,'op':'split_class','from':COBTER,'rules':[{'when':{'field':TIPO,'in':[1]},'to':LAGOS}],
+                      'else':{'to':REPRESAS},'reason':'a EDGV 0.22.0 separa lago e represa'}]
+    e.identidade_modelo={'total':3,'mudam_de_classe':3,'reclassificadas':3,'divididas':0,'depreciadas':0,'sem_destino':0,
+                         'nao_integradas':0,'perdem_valor':0,'classes_renomeadas':[],
+                         'por_classe':[{'classe':COBTER,'total':3,'para':[{'classe':LAGOS,'total':2},{'classe':REPRESAS,'total':1}],
+                                        'depreciadas':0,'divididas':0,'sem_destino':0}],
+                         'nao_integradas_por_classe':[],'por_passo':[],'amostra':[]}
+    qml=('<!DOCTYPE qgis PUBLIC "http://mrcc.com/qgis.dtd" "SYSTEM"><qgis version="4.0.0" styleCategories="Symbology">'
+         '<renderer-v2 type="singleSymbol" symbollevels="0" enableorderby="0" forceraster="0"><symbols>'
+         '<symbol type="fill" name="0" alpha="1" clip_to_extent="1" force_rhr="0"><layer class="SimpleFill" enabled="1" locked="0" pass="0">'
+         '<Option type="Map"><Option type="QString" name="color" value="200,30,40,255"/></Option></layer></symbol></symbols></renderer-v2></qgis>')
+    def dividir(est):
+        est.dividir_classe(COBTER,{LAGOS:[e.f1,e.f2],REPRESAS:[e.f3]},qml)
+        est.classes_retiradas=[{'classe':'edgv.'+COBTER,'op':'split_class','para':['edgv.'+LAGOS,'edgv.'+REPRESAS],'modelo_rev':2}]
+    e.ao_subir=dividir
+    visto=[]
+    desfazer=_dialogo_real(painel_mod,visto,['A EDGV 0.22.0 separa lago e represa, e as feições seguem a regra'])
+    antes=len(c.log['mensagens'])
+    try:
+        resposta=_atualizar(c)
+    finally:
+        desfazer()
+    texto=(resposta.get('mensagem') or '')+' '+_mensagens(c,antes)
+    identidade=visto[0].get('identidade','') if visto else ''
+    c.check('o diálogo mostra as 3 feições que mudam de classe, por destino, somando o total',
+            '3 feições saem da classe em que estão ('+COBTER+': 3): 3 mudam de classe, com a linhagem ('+COBTER+' para '+
+            LAGOS+': 2; '+COBTER+' para '+REPRESAS+': 1)' in identidade,identidade)
+    lagos=camada(c.project,LAGOS); represas=camada(c.project,REPRESAS)
+    cor=lambda l:l.renderer().symbol().color().name() if l is not None and l.renderer() is not None and hasattr(l.renderer(),'symbol') else None
+    c.check('a camada de origem sai do projeto, e as de destino carregam com as feições',
+            resposta.get('atualizado') and c.project.mapLayer(lid) is None and
+            lagos is not None and represas is not None and lagos.featureCount()==2 and represas.featureCount()==1,
+            ([l.name() for l in c.project.mapLayers().values()],texto[:900]))
+    c.check('as camadas de destino carregam com o estilo que o SAP mandou',cor(lagos)=='#c81e28' and cor(represas)=='#c81e28',
+            (cor(lagos),cor(represas)))
+    c.check('a mensagem diz a divisão e as camadas carregadas',
+            'A camada '+COBTER+' saiu do projeto: a classe '+COBTER+' foi dividida em '+LAGOS+', '+REPRESAS+'.' in texto and
+            'As feições passaram às camadas' in texto,texto[:900])
+
+
+def _coordenadas(geometria):
+    saida=[]
+    def walk(item):
+        if item and isinstance(item[0],(int,float)): saida.append(item[:2]); return
+        for i in item: walk(i)
+    walk((geometria or {}).get('coordinates') or [])
+    return saida
+
+
+def geometria_trocada(c):
+    """`change_geometry`: (a) `cobter_massa_dagua_a` passa de Polygon a MultiPolygon
+    (`wrap`) com o nome de f1 mudado e não salvo: a camada fica com a edição, o
+    salvamento grava a feição como MultiPolygon e, salva, a camada se recria no tipo novo
+    com o mesmo estilo. (b) Com f2 editada em duas partes e não salva, a classe volta a
+    Polygon (`split_parts`): a feição que não converte não se grava, e o salvamento diz a
+    saída. Reprova a 4.12.0 (grava Polygon na classe multi e a camada não se recria) e a
+    degradação `geometria`."""
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    from SAP_Operador.modules.versionamento import provider as versioning
+    from qgis.core import QgsGeometry,QgsWkbTypes
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado
+    # A tela de sobreposição é modal: aqui ela só se registra (e reprova se abrir).
+    perguntas=[]
+    versioning.set_overlap_decider(lambda title,found:(perguntas.append([i['field'] for i in found]),versioning.OVERLAP_KEEP_MINE)[1])
+    c.ctrl.sapActivity=c.sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    layer=camada(c.project,COBTER)
+    if layer is None: return c.check('a camada abre',False)
+    layer.setOpacity(0.37)
+    indice=layer.fields().indexOf('nome'); fid1=fid_de(layer,e.f1)
+    c.check('edição começa',layer.startEditing() and layer.changeAttributeValue(fid1,indice,'Lago A multi'))
+    e.rev_lote=2; e.rev_base=2
+    e.mudancas_modelo=[{'kind':'geometry_changed','class':COBTER,'field':'geom','destructive':False,'step':0,
+                        'detail':{'to':'MultiPolygon','rule':'wrap'}}]
+    e.passos_modelo=[{'index':0,'op':'change_geometry','class':COBTER,'to':'MultiPolygon','rule':'wrap','reason':'EDGV 0.22.0'}]
+    e.ao_subir=lambda est:est.trocar_geometria(COBTER,'MultiPolygon')
+    antes=len(c.log['mensagens'])
+    resposta=_atualizar(c)
+    texto=(resposta.get('mensagem') or '')+' '+_mensagens(c,antes)
+    c.check('o clone sobe, a camada fica com a edição e a mensagem diz o tipo novo e que se recria depois',
+            resposta.get('atualizado') and layer.isModified() and
+            'Polygon para MultiPolygon' in texto and 'se converte ao salvar' in texto,texto[:900])
+    ok=layer.commitChanges(False)
+    gravada=e.features[COBTER].get(e.f1) or {}
+    c.check('o salvamento grava a feição como MultiPolygon, com o nome novo',
+            ok and (gravada.get('geometry') or {}).get('type')=='MultiPolygon' and gravada['properties'].get('nome')=='Lago A multi',
+            (ok,(gravada.get('geometry') or {}).get('type'),layer.commitErrors()))
+    painel_mod.reload_layers([layer])
+    c.check('salva, a camada se recria no tipo novo, com o mesmo estilo',
+            layer.isValid() and layer.wkbType()==QgsWkbTypes.Type.MultiPolygon and abs(layer.opacity()-0.37)<1e-9 and
+            layer.featureCount()==3,(layer.isValid(),QgsWkbTypes.displayString(layer.wkbType()),layer.opacity()))
+    # (b) A volta a Polygon com uma feição de duas partes não salva.
+    fid2=fid_de(layer,e.f2)
+    duas=QgsGeometry.fromWkt('MULTIPOLYGON(((-50.99 -30.0,-50.98 -30.0,-50.98 -29.99,-50.99 -29.99,-50.99 -30.0)),'
+                             '((-50.97 -30.0,-50.96 -30.0,-50.96 -29.99,-50.97 -29.99,-50.97 -30.0)))')
+    c.check('f2 em duas partes no buffer',(layer.isEditable() or layer.startEditing()) and layer.changeGeometry(fid2,duas))
+    e.rev_lote=3; e.rev_base=3
+    e.mudancas_modelo=[{'kind':'geometry_changed','class':COBTER,'field':'geom','destructive':True,'step':0,
+                        'detail':{'to':'Polygon','rule':'split_parts'}}]
+    e.passos_modelo=[{'index':0,'op':'change_geometry','class':COBTER,'to':'Polygon','rule':'split_parts','reason':'EDGV 0.23.0'}]
+    e.ao_subir=lambda est:est.trocar_geometria(COBTER,'Polygon')
+    resposta=_atualizar(c)
+    salvos=len(e.saves)
+    ok=layer.commitChanges(False)
+    erros=' '.join(layer.commitErrors())+' '+str(getattr(layer.dataProvider(),'_refusal',None) or '')
+    c.check('a feição de duas partes não se grava na classe Polygon (nem só a primeira parte), e o salvamento diz a saída',
+            resposta.get('atualizado') and not ok and len(e.saves)==salvos and 'divida a feição numa por parte' in erros,
+            (resposta.get('atualizado'),ok,len(e.saves)-salvos,erros[:600]))
+    c.check('a troca do tipo geométrico não vira sobreposição falsa',not perguntas,perguntas)
+
+
+FINA=[[-51.00000003333333,-30.00000004444444],[-50.99000006666666,-30.00000004444444],[-50.99000006666666,-29.99000001111111],
+      [-51.00000003333333,-29.99000001111111],[-51.00000003333333,-30.00000004444444]]
+
+
+def precisao_quantizada(c):
+    """`precision` `degrees7` com a geometria de f1 movida e não salva. A subida arredonda
+    as coordenadas gravadas à grade de 1e-7 grau (`coordinate_policy` `degrees7-v1`).
+    Confere: o salvamento não pergunta sobreposição (o arredondamento não é alteração do
+    serviço) e grava as coordenadas já na grade. Reprova a 4.12.0 (pergunta a sobreposição
+    falsa e grava fora da grade) e a degradação `precisao`."""
+    from SAP_Operador.modules.versionamento import provider as versioning
+    from qgis.core import QgsGeometry
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado
+    e.features[COBTER][e.f1]['geometry']={'type':'Polygon','coordinates':[copy.deepcopy(FINA)]}
+    perguntas=[]
+    versioning.set_overlap_decider(lambda title,found:(perguntas.append([i['field'] for i in found]),versioning.OVERLAP_KEEP_MINE)[1])
+    c.ctrl.sapActivity=c.sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    layer=camada(c.project,COBTER)
+    if layer is None: return c.check('a camada abre',False)
+    fid1=fid_de(layer,e.f1)
+    nova=QgsGeometry.fromWkt('POLYGON((-51.00000012345678 -30.00000004444444,-50.98000006666666 -30.00000004444444,'
+                             '-50.98000006666666 -29.99000001111111,-51.00000012345678 -29.99000001111111,'
+                             '-51.00000012345678 -30.00000004444444))')
+    c.check('geometria de f1 movida no buffer',layer.startEditing() and layer.changeGeometry(fid1,nova))
+    e.rev_lote=2; e.rev_base=2
+    e.mudancas_modelo=[{'kind':'precision_changed','class':COBTER,'field':'geom','destructive':False,'step':0,'detail':{'to':'degrees7'}}]
+    e.passos_modelo=[{'index':0,'op':'precision','classes':[COBTER],'to':'degrees7'}]
+    e.ao_subir=lambda est:est.trocar_precisao(COBTER)
+    antes=len(c.log['mensagens'])
+    resposta=_atualizar(c)
+    texto=(resposta.get('mensagem') or '')+' '+_mensagens(c,antes)
+    c.check('o clone sobe, e a mensagem diz a precisão nova',resposta.get('atualizado') and 'precisão degrees7-v1' in texto,texto[:900])
+    ok=layer.commitChanges(False)
+    gravada=(e.features[COBTER].get(e.f1) or {}).get('geometry')
+    na_grade=all(abs(v*1e7-round(v*1e7))<1e-6 for xy in _coordenadas(gravada) for v in xy)
+    c.check('o salvamento não pergunta sobreposição: o arredondamento da subida não é alteração',ok and not perguntas,
+            (ok,perguntas,layer.commitErrors()))
+    c.check('a geometria vai gravada na grade de 1e-7 grau, com o x novo',
+            na_grade and any(abs(x+51.0000001)<1e-9 for x,_ in _coordenadas(gravada)),_coordenadas(gravada))
+    c.log['precisao']={'perguntas':perguntas,'gravada':gravada}

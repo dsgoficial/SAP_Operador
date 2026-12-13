@@ -2,4 +2,4 @@
 class Config:
 
     NAME = 'SAP Operador'
-    VERSION = '4.12.0'
+    VERSION = '4.13.0'

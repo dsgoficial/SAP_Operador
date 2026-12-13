@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 4.13.0
+
+Requer o SAP 3.66.0 (o motor de versionamento na fase 4: classe e geometria, com o renome, a retirada, a divisão e a fusão de classe, a troca do tipo geométrico e a precisão das coordenadas; obra "o motor de versionamento versiona o modelo"). Contra o SAP 3.65.0, nenhuma revisão mexe em classe, e o plugin segue como na 4.12.0.
+
+Novas funcionalidades:
+- Classe renomeada com a camada aberta: a MESMA camada segue a classe, com o nome novo, o estilo, o menu de aquisição e a edição não salva; o salvamento grava na classe de nome novo e, salva ou descartada a edição, a camada passa ao endereço novo, sem fechar o projeto.
+- Classe que sai do modelo (retirada, transferida, dividida ou fundida): a camada sem edição sai do projeto, e a mensagem diz por quê; a camada com edição não salva fica, e o salvamento recusa ANTES de enviar, com a saída (nada se grava em classe que deixou de existir). Na divisão, na fusão e na transferência, as camadas de destino carregam com as feições e com o estilo e o menu que o SAP mandou.
+- O diálogo da perda mostra, à parte dos valores, as feições que saem da classe: quantas mudam de classe (com o destino), quantas se depreciam, quantas se cortam em partes e quantas ficam sem destino, por classe e somando o total; o renome aparece à parte, sem pedir aceite. Sem valor perdido, o cabeçalho pede o aceite pelas feições, em vez de dizer que falta a medida.
+- Tipo geométrico trocado: a camada com edição não salva fica com ela, e o salvamento converte a geometria ao tipo novo (simples para multi); a feição de várias partes numa classe que passou a simples não se grava, e o salvamento diz a saída. Salva a edição, a camada se recria no tipo novo, com o mesmo estilo.
+- Precisão `degrees7-v1`: o salvamento grava as coordenadas já na grade de 1e-7 grau, e o arredondamento que a subida fez nas coordenadas lidas não vira sobreposição falsa com a edição não salva.
+- A consulta da feição diz a antecessora e a sucessora da linhagem no topo, e a versão criada pela migração do modelo aparece como "migração do modelo".
+- Com o SAP 3.66.0, o pacote diz as classes da atividade que a base tirou do modelo (`classes_retiradas`), e a mensagem do Atualizar traz o que se faz quando nenhuma classe da atividade segue no modelo.
+- A 3.66.0 sobe o piso do SAP Operador para 4.13.0.
+- Painel de conflitos: o lado gravado numa revisão anterior do modelo, com a geometria como foi gravada (`geometry_as_recorded`, por exemplo várias partes numa classe que virou de uma parte só), aparece marcado e explicado e não se usa como está; "Editar no mapa" abre uma feição por parte, e o resultado com a geometria corrigida grava. No conflito de depreciação (a feição editada que a revisão cortou por partes), a geometria gravada só se mostra, para o operador ver o que refazer, e a saída dita é aceitar a depreciação e refazer nas sucessoras. A geometria de várias partes numa classe de uma parte só deixou de virar, em silêncio, a primeira parte.
+- O aceite da perda: a recusa repetida com os mesmos valores e outras feições saindo da classe (identidade) é medida nova, e o diálogo pede o aceite de novo, em vez de subir como recusa.
+
 ## 4.12.0
 
 Requer o SAP 3.65.0 (o motor de versionamento na fase 3: o roteiro declarado da migração, que tira campo, troca tipo e domínio e retira valor, com a perda medida antes, aceita com motivo e guardada no recibo; obra "o motor de versionamento versiona o modelo", decisões do chefe da DGEO de 2026-12-12). Contra o SAP 3.64.0, nenhuma revisão perde valor, e o plugin segue como na 4.11.0.

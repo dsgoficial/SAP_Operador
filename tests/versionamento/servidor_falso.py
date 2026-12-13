@@ -325,6 +325,16 @@ class Estado:
         # do motor (`state.rs`, `field_unknown` e `field_missing`).
         self.perdas_na_aplicacao=None; self.forma_perda=None; self.perda_da_base_aceita=None; self.avisos_regra=None; self.passos_modelo=[]; self.atualizacao_seq=76; self.recusa_detalhe=None
         self.campos_estritos=False
+        # Fase 4 (classe e geometria): `identidade_modelo` é a medida de identidade do 409
+        # e do relatório ({reclassificadas, sem_destino} na forma do SAP pedida nos Desvios),
+        # que pede o aceite mesmo sem valor perdido; `classes_destino` vai em `dados.modelo`;
+        # `salvamentos_recusados` guarda o salvamento que chegou numa classe que não existe.
+        self.identidade_modelo=None; self.classes_destino=None; self.salvamentos_recusados=[]
+        # O pacote segue o que o SAP renomeia (`pacote_renomes`, nas camadas e nos estilos)
+        # e tira (`pacote_fora`); `estilos_extra` são os estilos das classes de destino.
+        self.pacote_renomes={}; self.pacote_fora=set(); self.estilos_extra=[]
+        # `classes_retiradas` e `o_que_fazer` vão no `versionamento` do pacote (SAP 3.66.0).
+        self.classes_retiradas=[]; self.o_que_fazer=None
         # Fase 2 (atributo e classe acrescentados): o documento do modelo muda com a
         # revisão (`digest_modelo`, os domínios e as regras de campo acrescentados) e a
         # subida do clone (`subir_modelo`) roda `ao_subir`, que acrescenta o campo ou a
@@ -404,9 +414,10 @@ class Estado:
         # com `unintegrated` falso são as dos valores que vieram da base, já aceitas lá).
         todas=list(self.perdas_modelo or [])
         proprias=[p for p in todas if p.get('unintegrated')]
-        if proprias and not aceite:
+        if (proprias or self.identidade_modelo) and not aceite:
             self.atualizacao_seq+=1
             return self._recusa_com_perda()
+        if self.identidade_modelo and not proprias: self.aceites.append({'origem':origem,'aceitar_perda':copy.deepcopy(aceite)})
         if aceite and proprias: self.aceites.append({'origem':origem,'aceitar_perda':copy.deepcopy(aceite)})
         por_classe={}
         for perda in todas: por_classe[perda['class']]=por_classe.get(perda['class'],0)+1
@@ -432,8 +443,10 @@ class Estado:
         avisos=[{'regra':w.get('rule'),'classe':w.get('class'),'campo':w.get('field'),'codigo':w.get('code'),
                  'mensagem':w.get('message')} if isinstance(w,dict) else
                 {'regra':None,'classe':None,'campo':None,'codigo':None,'mensagem':str(w)} for w in self.avisos_regra or []]
-        return None,{'atualizacao_id':self.atualizacao_seq,'de':de,'para':para,'rotulo':self.rotulos.get(para),'relatorio':relatorio,
-                     'avisos_de_regra':avisos}
+        resposta={'atualizacao_id':self.atualizacao_seq,'de':de,'para':para,'rotulo':self.rotulos.get(para),'relatorio':relatorio,
+                  'avisos_de_regra':avisos}
+        if self.classes_destino is not None: resposta['classes_destino']=copy.deepcopy(self.classes_destino)
+        return None,resposta
 
     @staticmethod
     def _ordem_perda(p):
@@ -482,9 +495,90 @@ class Estado:
                                                                       'total':len(da_base)},**self.perda_da_base_aceita)]
                                         if da_base and self.perda_da_base_aceita else []}
         if medida_aceita: dados['medida_aceita']=medida_aceita
+        if self.identidade_modelo:
+            # A forma do SAP 3.66.0 (`identidade.contagem`, `versionamento/identidade.js`).
+            dados['identidade']=copy.deepcopy(self.identidade_modelo)
+            if not proprias:
+                mensagem=('A atualização do modelo deste clone muda feições de classe ou as deixa sem destino. Confira e, '
+                          'se for aceitável, repita o pedido com o motivo do aceite (aceitar_perda). Nada foi alterado.')
+        if self.classes_destino is not None: dados['classes_destino']=copy.deepcopy(self.classes_destino)
+        elif self.passos_modelo:
+            # SAP 3.66.0 (`identidade.classesDestino`): o destino de cada classe, dos passos.
+            acoes={'rename_class':'renomeada','split_class':'dividida','merge_classes':'fundida'}
+            dados['classes_destino']=[{'classe':c,'acao':acoes.get(s['op']) or ('transferida' if s.get('to') else 'retirada'),
+                                       'para':[x for x in ([s.get('to')] if isinstance(s.get('to'),str) else s.get('to') or [])],
+                                       'passo':s.get('index'),'motivo':None}
+                                      for s in self.passos_modelo if s.get('op') in ('rename_class','retire_class','split_class','merge_classes')
+                                      for c in ([s['class']] if s.get('class') else [s['from']] if isinstance(s.get('from'),str) else s.get('from') or [])]
         return 409,{'version':'3.65.0','success':False,'codigo':'modelo_com_perda','message':mensagem,'dados':dados}
 
     # O roteiro declarado (fase 3): o que a subida faz nas tabelas do clone --------------
+
+    # Classe e geometria (fase 4): o que a subida faz nas tabelas do clone ---------------
+
+    def renomear_classe(self,de,para):
+        """`rename_class`: a mesma classe (`class_id` estável) com outro nome; as feições ficam."""
+        with self.lock:
+            spec=self.specs.pop(de); spec['name']=para; spec['former_names']=[de]
+            self.specs[para]=spec; self.features[para]=self.features.pop(de)
+            if de in self.regras_extra: self.regras_extra[para]=self.regras_extra.pop(de)
+            self.pacote_renomes[de]=para
+            self.generation+=1; self._novo_digest()
+
+    def retirar_classe(self,classe,para=None,aposentada=False):
+        """`retire_class`: a classe sai do clone; com `para`, as feições passam à classe de
+        destino (`transfer`, os campos de mesmo nome); `aposentada` a deixa na lista com
+        `retired` (o catálogo, seção 2(i)), sem feição nenhuma."""
+        with self.lock:
+            spec=self.specs.pop(classe); feicoes=self.features.pop(classe)
+            if para:
+                nomes={f['name'] for f in self.specs[para]['fields']}
+                for identidade,feicao in feicoes.items():
+                    self.features[para][identidade]=dict(feicao,properties={k:v for k,v in feicao['properties'].items() if k in nomes})
+            if aposentada:
+                self.specs[classe]=dict(spec,retired=True); self.features[classe]={}
+            self.pacote_fora.add(classe)
+            self.generation+=1; self._novo_digest()
+
+    def dividir_classe(self,de,destinos,estilo=None):
+        """`split_class`: as feições de `de` vão às classes de `destinos` ({classe: [ids]}),
+        com o schema de `de`; a classe de origem sai, e as de destino entram no pacote com
+        o estilo `estilo` (o qml)."""
+        with self.lock:
+            spec=self.specs.pop(de); feicoes=self.features.pop(de)
+            for para,ids in destinos.items():
+                self.specs[para]=dict(copy.deepcopy(spec),name=para)
+                self.features[para]={i:copy.deepcopy(feicoes[i]) for i in ids}
+                self.camadas_extra.append({'schema':'edgv','nome':para})
+                if estilo: self.estilos_extra.append({'f_table_schema':'edgv','f_table_name':para,'stylename':'padrao','styleqml':estilo})
+            self.pacote_fora.add(de)
+            self.generation+=1; self._novo_digest()
+
+    def trocar_geometria(self,classe,tipo):
+        """`change_geometry` `wrap`: o tipo da classe passa a multi, e cada geometria vira uma
+        coleção de uma parte."""
+        with self.lock:
+            self.specs[classe]['geometry_type']=tipo
+            for feicao in self.features[classe].values():
+                g=feicao.get('geometry')
+                if g and tipo.startswith('Multi') and not g['type'].startswith('Multi'):
+                    feicao['geometry']={'type':'Multi'+g['type'],'coordinates':[g['coordinates']]}
+                elif g and not tipo.startswith('Multi') and g['type'].startswith('Multi') and len(g['coordinates'])==1:
+                    # `unwrap`: a coleção de uma parte volta à parte (a de várias, o corte da raiz).
+                    feicao['geometry']={'type':g['type'][5:],'coordinates':g['coordinates'][0]}
+            self.generation+=1; self._novo_digest()
+
+    def trocar_precisao(self,classe):
+        """`precision` `degrees7`: a classe passa à política `degrees7-v1`, e cada coordenada
+        gravada se arredonda à grade de 1e-7 grau."""
+        def walk(c):
+            if c and isinstance(c[0],(int,float)): return [round(c[0],7),round(c[1],7)]+list(c[2:])
+            return [walk(i) for i in c]
+        with self.lock:
+            self.specs[classe]['coordinate_policy']='degrees7-v1'
+            for feicao in self.features[classe].values():
+                if feicao.get('geometry'): feicao['geometry']=dict(feicao['geometry'],coordinates=walk(feicao['geometry']['coordinates']))
+            self.generation+=1; self._novo_digest()
 
     def retirar_campo(self,dataset,nome):
         """`remove_field`: a coluna sai da classe e das feições, e a regra dela do modelo."""
@@ -593,6 +687,8 @@ class Estado:
             if pull:
                 item=dict(item,ours=item['theirs'],theirs=item['ours'],ours_meta=item.get('theirs_meta'),theirs_meta=item.get('ours_meta'))
                 if item.get('both_renumbers') in ('ours','theirs'): item['both_renumbers']=INVERSO[item['both_renumbers']]
+                if item.get('geometry_as_recorded'):
+                    item['geometry_as_recorded']=[INVERSO.get(s,s) for s in item['geometry_as_recorded']]
             out.append(item)
         return {'items':out,'next':None,'counts':{'conflict':sum(1 for i in self.items if i['status']=='conflict')}}
 
@@ -654,6 +750,11 @@ class Estado:
                         'tipo_insumo_id':3,'caminho_padrao':None}],'fme':[],'monitoramento':[1],'linhagem':[],
             'atalhos':[],'colunas_ocultas':[],'requisitos':[],'observacao_atividade':None,
         }
+        # Fase 4: a camada da classe renomeada segue o nome novo; a da classe retirada sai.
+        atividade['camadas']=[dict(c,nome=self.pacote_renomes.get(c['nome'],c['nome'])) for c in atividade['camadas']
+                              if c['nome'] not in self.pacote_fora]
+        atividade['estilos']=[dict(s,f_table_name=self.pacote_renomes.get(s['f_table_name'],s['f_table_name']))
+                              for s in atividade['estilos'] if s['f_table_name'] not in self.pacote_fora]+copy.deepcopy(self.estilos_extra)
         if getattr(self,'lote_id',None) is not None: atividade['lote_id']=self.lote_id
         dados={'login':USER,'usuario_uuid':str(uuid.UUID(int=1)),'atividade':atividade}
         if self.modo=='versionado':
@@ -663,6 +764,9 @@ class Estado:
             dados['versionamento']={'repo_id':self.atividade,'servico':SERVICE,'papel':getattr(self,'papel',None) or 'atividade',
                                     'datasets':[{'schema':'edgv','nome':n,'dataset':n} for n in self.specs]}
             if self.dado_producao_id is not None: dados['versionamento']['dado_producao_id']=self.dado_producao_id
+            # SAP 3.66.0 (`identidade.saidaDaAtividade`): as classes da atividade que a base tirou.
+            dados['versionamento']['classes_retiradas']=copy.deepcopy(self.classes_retiradas)
+            dados['versionamento']['o_que_fazer_classe_retirada']=self.o_que_fazer if self.classes_retiradas else None
         else:
             # Tipo 2 de um servidor antigo: banco de produção fictício (domínio
             # reservado .invalid) e a credencial efêmera.
@@ -674,8 +778,9 @@ class Estado:
 
     # serviço --------------------------------------------------------------------
     def model(self):
+        cobter=self.pacote_renomes.get('cobter_massa_dagua_a','cobter_massa_dagua_a')
         modelo={'digest':self.digest_modelo,'domains':{'tipo_massa_dagua':[{'code':1,'label':'Lago (1)'},{'code':2,'label':'Represa (2)'}]},
-                'classes':{'cobter_massa_dagua_a':{'identity':{'kind':'uuid','field':'id'},
+                'classes':{cobter:{'identity':{'kind':'uuid','field':'id'},
                                                    'fields':{'tipo_massa_dagua':{'domain':'tipo_massa_dagua'},'nome':{'max_length':80}}}}}
         # Fase 2: os valores, os domínios e as regras acrescentados pela revisão.
         for dominio,valores in self.dominios_extra.items():
@@ -724,6 +829,10 @@ class Estado:
 
     def _save(self,repo,body):
         dataset=body['dataset']
+        if dataset not in self.specs or self.specs[dataset].get('retired'):
+            # Como o serviço: a classe que não existe (ou aposentada, só leitura) recusa.
+            self.salvamentos_recusados.append(copy.deepcopy(body))
+            return 409,{'error':'Classe '+dataset+' ausente no repositório; nada foi gravado.','code':'class_not_found'}
         if body.get('expected_generation')!=self.generation:
             return 409,{'error':'Geração vencida.','code':'stale_generation'}
         # `geometry_wkb` (capability `save_wkb`): guardado em GeoJSON, como o serviço o devolve.
@@ -1112,6 +1221,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200,dict({'model':estado.model(),'required':{}},**extra))
         if key==('GET','status'):
             return self._send(200,dict({'repo_id':repo,'generation':estado.generation,'parent_id':estado.lote,'closed':None},**revisao))
+        if key in (('GET','extent'),('GET','features')) and q.get('dataset') and q['dataset'] not in estado.features:
+            return self._send(404,{'error':'Classe '+q['dataset']+' ausente no repositório.','code':'class_not_found'})
         if key==('GET','extent'):
             rows=list(estado.features[q['dataset']].values())
             boxes=[_bounds(f['geometry']) for f in rows if f.get('geometry')]
@@ -1235,6 +1346,32 @@ class Handler(BaseHTTPRequestHandler):
                     estado.resolucoes_recusadas.append(body)
                     return self._send(409,{'error':'Justificativa obrigatória para resolução.'})
                 item=next(i for i in estado.items if i['feature_id']==body['id'] and i['dataset']==body['dataset'])
+                # Depreciação (`lineage_ops.resolution_refusal`): toda resolução que mantém a feição
+                # recusa 409, com a geometria corrigida ou não; só a feição ausente passa.
+                depreciacao=item.get('only_absent') or any(str(c.get('reason') or '').split(':',1)[0] in
+                                                           ('deprecate_update','deprecate_delete','concurrent_deprecation')
+                                                           for c in item.get('conflicts') or [])
+                if depreciacao and not body.get('delete'):
+                    estado.resolucoes_recusadas.append(body)
+                    return self._send(409,{'error':'Resolução recusada: '+body['dataset']+'/'+body['id']+'. A feição foi '
+                                           'depreciada de um dos lados. A depreciação não se desfaz por resolução. Aceite a '
+                                           'depreciação (resultado ausente: delete verdadeiro, sem result) e refaça a alteração '
+                                           'nas feições sucessoras; se a operação de linhagem é deste clone e ainda não foi '
+                                           'integrada, desfaça o salvamento dela e prepare a troca de novo.'})
+                # Fase 4 (D2, `exchange.rs`): o lado gravado numa revisão anterior, cuja geometria não
+                # cabe na classe atual, não se escolhe como está (os lados na orientação guardada).
+                for lado in item.get('geometry_as_recorded') or []:
+                    gravada=(item.get(lado) or {}).get('geometry'); resultado=body.get('result') or {}
+                    pedida=resultado.get('geometry')
+                    if pedida is None and resultado.get('geometry_wkb'):
+                        pedida=geojson_de_wkb(base64.b64decode(resultado['geometry_wkb'],validate=True))
+                    if gravada and pedida and json.dumps(gravada,sort_keys=True)==json.dumps(pedida,sort_keys=True) and not body.get('delete'):
+                        estado.resolucoes_recusadas.append(body)
+                        return self._send(400,{'error':'Resolução recusada: '+body['dataset']+'/'+body['id']+': o lado escolhido ('+lado+
+                                               ') foi gravado numa revisão anterior do modelo e a geometria dele não cabe na classe '
+                                               'atual (um Multi* de várias partes depois do corte por partes, ou uma geometria que '
+                                               'colapsa na precisão nova); escolhê-lo gravaria a feição sem geometria. Escreva o '
+                                               'resultado com a geometria corrigida, ou aceite a ausência.'})
                 item['status']='resolved'; item['result']=body['result']; estado.decisoes.append(body)
                 return self._send(200,{'resolved':True})
         return self._send(404,{'error':'Rota ausente no servidor falso: '+method+' '+path})

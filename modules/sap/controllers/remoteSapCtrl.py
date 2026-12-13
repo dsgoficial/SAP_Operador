@@ -271,7 +271,9 @@ class RemoteSapCtrl(SapCtrl):
             # fase 3): com a mesma medida, a recusa é do SAP; com outra (o clone mudou entre
             # a medida e o aceite), o operador lê a medida nova e decide de novo.
             anterior = getattr(self, 'lastLossMeasure', None)
-            if anterior is None or evolucao.medida_da_perda(anterior) == evolucao.medida_da_perda(dados):
+            # A medida inclui a identidade (fase 4): os mesmos valores com outras feições
+            # saindo da classe é medida nova.
+            if anterior is None or evolucao.medida_para_comparar(anterior) == evolucao.medida_para_comparar(dados):
                 raise SapHttpError(str(error), getattr(error, 'status', 409), 'model_loss_unaccepted', dados=dados)
             mudou = True
         self.lastLossMeasure = dados
@@ -554,6 +556,22 @@ class RemoteSapCtrl(SapCtrl):
             if classes:
                 answer['mensagem'] = '{0} {1}'.format(answer['mensagem'], classes)
             answer['classesRecebidas'] = list(situacao.get('chegaram') or [])
+            # 4.13.0 (fase 4): a classe renomeada, retirada, dividida ou fundida relê o
+            # pacote, para as camadas, os estilos e os menus seguirem o que o SAP renomeou.
+            mexidas = evolucao.destinos_de_classe(evolucao.modelo_da_resposta(dados) or {})
+            if mexidas:
+                self.refreshActivityPackage()
+            # O pacote do SAP 3.66.0 diz as classes da atividade que a base tirou do modelo
+            # (`classes_retiradas`) e o que se faz quando nenhuma segue (`o_que_fazer_...`).
+            try:
+                pacote = self.activityDataModel.getVersioning() or {}
+            except Exception:
+                pacote = {}
+            mexidas = dict(evolucao.destinos_de_classe({'classes_retiradas': pacote.get('classes_retiradas')}), **mexidas)
+            if mexidas:
+                answer['classesMexidas'] = mexidas
+            if pacote.get('o_que_fazer_classe_retirada') and mexidas:
+                answer['mensagem'] = '{0} {1}'.format(answer['mensagem'], pacote['o_que_fazer_classe_retirada'])
             # "Composto automaticamente" (2026-12-11): o que o serviço compôs sem conflito,
             # do SAP (`dados.compostas`) e da sessão aceita; sem nenhuma, a mensagem de sempre.
             # `compostasMostradas` diz a quem recebe a resposta que a janela já a disse.
