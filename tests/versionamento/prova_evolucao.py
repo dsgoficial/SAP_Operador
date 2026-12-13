@@ -68,6 +68,13 @@ pacote não se relê depois da subida).
 - Fase 4 (classe e geometria, 4.13.0): `classe_renomeada`, `classe_retirada`,
   `classe_dividida`, `geometria_trocada` e `precisao_quantizada`; ver a docstring de
   cada uma. Degradações: `destino`, `identidade`, `geometria` e `precisao`.
+
+- Linha de produção editável (4.14.0, SAP 3.67.0): `escrita_perdida` (a camada que o
+  gerente tira da subfase trava no Atualizar; a com edição não salva fica com ela até o
+  operador descartar; a posta de volta se libera; o projeto reaberto e o Finalizar) e
+  `escrita_perdida_conflito` (o `permissoes` no 409 do Atualizar e do Finalizar); ver a
+  docstring de cada uma. Degradações: `escrita`, `pendente`, `liberar`, `reabrir` e
+  `trava409`.
 """
 import copy
 import os
@@ -75,7 +82,8 @@ from types import SimpleNamespace
 
 SCENARIOS=('recarga_campos','classe_recebida','campo_virtual','merge_aberto','decidir_de_novo',
            'perda_atualizar','perda_dominio','perda_finalizar','perda_base',
-           'classe_renomeada','classe_retirada','classe_dividida','geometria_trocada','precisao_quantizada')
+           'classe_renomeada','classe_retirada','classe_dividida','geometria_trocada','precisao_quantizada',
+           'escrita_perdida','escrita_perdida_conflito')
 
 COBTER='cobter_massa_dagua_a'
 NOVA='infra_nova_p'
@@ -213,6 +221,22 @@ def degradar(nome):
         RemoteSapCtrl.cloneDatasets=lambda self:None
         evolucao.classes_recebidas_da_resposta=lambda dados:None
         evolucao.classes_aguardando_da_resposta=lambda dados:[]
+    elif nome=='escrita':
+        # O plugin que ignora o `permissoes` (a 4.13.0 contra o SAP 3.67.0).
+        RemoteSapCtrl.applyWriteLoss=lambda self,dados,quando='atualizar',travar=True:{}
+    elif nome=='pendente':
+        # A edição não salva descartada sem o operador decidir.
+        original=versioning.lose_write
+        def descartar(layer,text):
+            if layer.isEditable(): layer.rollBack()
+            return original(layer,text)
+        versioning.lose_write=descartar
+    elif nome=='liberar':
+        versioning.regain_write=lambda layer:False
+    elif nome=='reabrir':
+        versioning.reapply_lost_write=lambda layer:False
+    elif nome=='trava409':
+        RemoteSapCtrl.showWriteLoss=lambda self,dados,quando='atualizar',parent=None:''
     elif nome:
         raise SystemExit('degradação desconhecida: '+nome)
 
@@ -1491,3 +1515,214 @@ def precisao_quantizada(c):
     c.check('a geometria vai gravada na grade de 1e-7 grau, com o x novo',
             na_grade and any(abs(x+51.0000001)<1e-9 for x,_ in _coordenadas(gravada)),_coordenadas(gravada))
     c.log['precisao']={'perguntas':perguntas,'gravada':gravada}
+
+
+# Linha de produção editável (4.14.0, SAP 3.67.0) --------------------------------------
+
+MARCO='00000000-0000-4000-8000-00000000c001'
+
+
+def _abrir_com_extra(c):
+    """A atividade com `cobter_massa_dagua_a` e `infra_extra_p` (camada posta na subfase), abertas."""
+    e=c.estado
+    e.acrescentar_classe({'name':EXTRA,'geometry_type':'Point','srid':4674,'z':False,
+                          'fields':[{'name':'nome','kind':'text','nullable':True}]},
+                         [{'id':MARCO,'properties':{'nome':'Marco'},'geometry':{'type':'Point','coordinates':[-50.97,-29.99]}}])
+    e.camadas_extra=[{'schema':'edgv','nome':EXTRA}]
+    c.ctrl.sapActivity=c.sap.getActivity()
+    c.ctrl.loadActivityLayers()
+    return camada(c.project,COBTER),camada(c.project,EXTRA)
+
+
+def escrita_perdida(c):
+    """O gerente tira da subfase, com a atividade em curso, as camadas `cobter_massa_dagua_a`
+    (em modo de edição, sem edição pendente, com uma edição já salva) e `infra_extra_p` (com
+    edição NÃO salva). O Atualizar responde `permissoes = {mudou, somente_leitura}` (SAP
+    3.67.0), e o falso passa a recusar a escrita nas duas com `permission`, como o motor.
+    Confere: a mensagem diz quais classes e por quê; a camada sem pendência sai do modo de
+    edição e trava (startEditing recusa), com o salvo antes intacto; a com edição não salva
+    fica com o buffer, o salvamento recusa ANTES de enviar com a saída (nada chega ao
+    serviço) e, descartada a edição, trava; o pacote relido não oferece mais as duas; dividir
+    e fundir na camada travada recusam antes de enviar. O gerente põe `cobter_massa_dagua_a`
+    de volta: o Atualizar seguinte a libera, diz, e o salvamento nela grava. O projeto salvo
+    e reaberto traz `infra_extra_p` travada, com a recusa no provedor novo, e
+    `cobter_massa_dagua_a` editável. O Finalizar diz a classe que ficou somente leitura antes
+    de integrar. Reprova a 4.13.0 (a camada segue editável, a mensagem nada diz e o
+    salvamento vai ao serviço, que recusa com `permission`) e as degradações `escrita` (o
+    plugin ignora o `permissoes`), `pendente` (a edição não salva se descarta sem o operador
+    decidir), `liberar` (a classe de volta não libera a camada) e `reabrir` (a marca não volta
+    no projeto reaberto)."""
+    from SAP_Operador.modules.versionamento import painel as painel_mod
+    from SAP_Operador.modules.versionamento import provider as versioning
+    import tempfile
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado
+    layer,extra=_abrir_com_extra(c)
+    if layer is None or extra is None:
+        return c.check('as camadas abrem',False,[l.name() for l in c.project.mapLayers().values()])
+    indice=layer.fields().indexOf('nome'); fid1=fid_de(layer,e.f1)
+    c.check('a edição salva antes da mudança chega ao clone, e a camada segue em edição',
+            layer.startEditing() and layer.changeAttributeValue(fid1,indice,'Lago A salvo') and layer.commitChanges(False) and
+            layer.isEditable() and not layer.isModified() and
+            e.features[COBTER][e.f1]['properties']['nome']=='Lago A salvo',layer.commitErrors())
+    ix=extra.fields().indexOf('nome'); fidx=fid_de(extra,MARCO)
+    c.check('edição não salva em infra_extra_p',extra.startEditing() and extra.changeAttributeValue(fidx,ix,'Marco pendente'))
+
+    def tirar(est):
+        # Como o SAP 3.67.0: a camada sai das propriedades da subfase (o pacote não a lista),
+        # o clone fica com a permissão da etapa, e a resposta diz o que perdeu a escrita.
+        est.pacote_fora={COBTER,EXTRA}; est.sem_escrita={COBTER,EXTRA}
+        return {'permissoes':{'mudou':True,'somente_leitura':['edgv.'+COBTER,'edgv.'+EXTRA],'aviso':None}}
+    e.ao_atualizar=tirar
+    antes=len(c.log['mensagens'])
+    resposta=_atualizar(c)
+    texto=(resposta.get('mensagem') or '')+' '+_mensagens(c,antes)
+    c.check('o Atualizar diz quais classes ficaram somente leitura e por quê',
+            resposta.get('atualizado') and
+            'As classes '+COBTER+', '+EXTRA+' ficaram somente leitura neste clone: o gerente as tirou desta subfase da linha '
+            'de produção' in texto and 'O que você já tinha salvo continua e integra no Finalizar.' in texto,texto[:1200])
+    fid1=fid_de(layer,e.f1)
+    c.check('a camada sem edição pendente saiu do modo de edição e travou, com o salvo intacto',
+            not layer.isEditable() and layer.isReadOnly() and not layer.startEditing() and
+            layer.getFeature(fid1).attribute('nome')=='Lago A salvo' and
+            'A camada '+COBTER+' saiu do modo de edição e está somente leitura no QGIS.' in texto,
+            (layer.isEditable(),layer.isReadOnly(),texto[:1200]))
+    buffer=extra.editBuffer()
+    c.check('a camada com edição não salva fica com ela, e a mensagem diz a saída',
+            extra.isEditable() and extra.isModified() and buffer is not None and
+            buffer.changedAttributeValues().get(fidx,{}).get(ix)=='Marco pendente' and
+            'A camada '+EXTRA+' tem edição não salva, que não se grava mais' in texto,
+            (extra.isEditable(),extra.isModified(),texto[:1200]))
+    salvos=len(e.saves)
+    ok=extra.commitChanges(False)
+    recusa=str(getattr(extra.dataProvider(),'_refusal',None) or '')
+    c.check('o salvamento da camada pendente recusa ANTES de enviar, com a saída, e nada vai ao serviço',
+            not ok and len(e.saves)==salvos and not e.salvamentos_sem_permissao and 'antes de enviar' in recusa and
+            'Saída:' in recusa,(ok,len(e.saves)-salvos,len(e.salvamentos_sem_permissao),recusa[:500]))
+    extra.rollBack()
+    c.check('descartada a edição, a camada trava',
+            not extra.isEditable() and extra.isReadOnly() and not extra.startEditing(),(extra.isEditable(),extra.isReadOnly()))
+    nomes=c.ctrl.getActivityLayerNames()
+    c.check('o pacote relido não oferece mais as duas camadas em "Carregar camadas"',
+            COBTER not in nomes and EXTRA not in nomes,nomes)
+    layer.selectByIds([fid1])
+    try:
+        painel_mod.lineage_target(layer); erro=None
+    except ValueError as error:
+        erro=str(error)
+    c.check('dividir e fundir na camada travada recusam antes de enviar',
+            erro is not None and 'somente leitura' in erro and 'Nada foi enviado' in erro,erro)
+
+    # O gerente põe cobter_massa_dagua_a de volta na subfase.
+    def devolver(est):
+        est.pacote_fora={EXTRA}; est.sem_escrita={EXTRA}
+        return {'permissoes':{'mudou':True,'somente_leitura':[],'aviso':None}}
+    e.ao_atualizar=devolver
+    antes=len(c.log['mensagens'])
+    resposta=_atualizar(c)
+    texto=(resposta.get('mensagem') or '')+' '+_mensagens(c,antes)
+    c.check('a classe posta de volta: a camada volta a aceitar edição, e a mensagem diz; a outra segue travada',
+            resposta.get('atualizado') and not layer.isReadOnly() and layer.startEditing() and extra.isReadOnly() and
+            'A camada '+COBTER+' voltou a aceitar edição' in texto and COBTER in c.ctrl.getActivityLayerNames(),
+            (layer.isReadOnly(),extra.isReadOnly(),texto[:900]))
+    fid1=fid_de(layer,e.f1)
+    c.check('e o salvamento nela volta a gravar',
+            layer.isEditable() and layer.changeAttributeValue(fid1,indice,'Lago A de volta') and layer.commitChanges() and
+            e.features[COBTER][e.f1]['properties']['nome']=='Lago A de volta',layer.commitErrors())
+
+    # O projeto salvo e reaberto.
+    arquivo=os.path.join(tempfile.mkdtemp(prefix='prova-escrita-'),'projeto.qgs')
+    c.check('o projeto grava',c.project.write(arquivo))
+    # A releitura chama o `readProjectCallback` do controlador (login refeito e camadas
+    # reconectadas): o relógio de salvamento e o monitor de tela ficam de fora, como no D6.
+    from qgis.PyQt import QtWidgets
+
+    class Ajustes:
+        def checkPluginUpdates(self): return False
+        def initSaveTimer(self): pass
+
+    class Monitor:
+        def start(self): pass
+        def stop(self): pass
+    ajustes,monitor=c.ctrl.prodToolsSettings,getattr(c.ctrl,'canvasMonitoring',None)
+    realGetText=QtWidgets.QInputDialog.getText
+    c.ctrl.prodToolsSettings=Ajustes(); c.ctrl.canvasMonitoring=Monitor()
+    try:
+        QtWidgets.QInputDialog.getText=staticmethod(lambda *a,**k:('senha-de-teste',True))
+        c.project.clear()
+        c.check('o projeto relê',c.project.read(arquivo))
+    finally:
+        QtWidgets.QInputDialog.getText=realGetText
+        c.ctrl.prodToolsSettings,c.ctrl.canvasMonitoring=ajustes,monitor
+    reaberta=camada(c.project,EXTRA); outra=camada(c.project,COBTER)
+    c.check('reaberto, a camada travada volta somente leitura, com a recusa no provedor novo; a liberada, editável',
+            reaberta is not None and reaberta.isValid() and reaberta.isReadOnly() and not reaberta.startEditing() and
+            bool(getattr(reaberta.dataProvider(),'_no_write',None)) and
+            outra is not None and outra.isValid() and not outra.isReadOnly() and outra.startEditing(),
+            None if reaberta is None or outra is None else
+            (reaberta.isValid(),reaberta.isReadOnly(),getattr(reaberta.dataProvider(),'_no_write',None),outra.isReadOnly()))
+    if outra is not None and outra.isEditable(): outra.rollBack()
+
+    # O Finalizar diz a classe que ficou somente leitura antes de integrar.
+    e.items=[]
+    e.ao_finalizar=lambda est:{'permissoes':{'mudou':True,'somente_leitura':['edgv.'+EXTRA],'aviso':None}}
+    try:
+        final=c.sap.endActivity({'atividade_id':101,'sem_correcao':False})
+    except Exception as error:
+        final='exceção: '+str(error)
+    c.check('o Finalizar diz a classe que ficou somente leitura antes de integrar',
+            isinstance(final,str) and final.startswith('Atividade finalizada com sucesso.') and
+            'A classe '+EXTRA+' ficou somente leitura no clone antes de integrar' in final,final)
+    c.log['escrita_perdida']={'mensagem':texto,'finalizar':final}
+
+
+def escrita_perdida_conflito(c):
+    """A permissão do clone se regrava antes do pull e da integração: o 409 com sessão do
+    Atualizar (pull, conflito no clone) e o do Finalizar (merge, no lote) trazem `permissoes`
+    nos `dados`. Confere, nos dois, a camada travada e a caixa "Camadas somente leitura" com
+    as classes, junto com o painel de conflitos aberto, e que a atividade segue em execução.
+    Reprova a 4.13.0 (a camada segue editável, sem caixa) e a degradação `trava409`."""
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado; sap=c.sap
+    layer,extra=_abrir_com_extra(c)
+    if layer is None or extra is None:
+        return c.check('as camadas abrem',False,[l.name() for l in c.project.mapLayers().values()])
+    c.check('as duas camadas começam editáveis',layer.startEditing() and extra.startEditing())
+    # 1. O 409 do Atualizar (pull com conflito no clone).
+    e.sessao_repo=e.atividade
+    e.dados_409={'permissoes':{'mudou':True,'somente_leitura':['edgv.'+COBTER],'aviso':None}}
+    e.pacote_fora={COBTER}; e.sem_escrita={COBTER}
+    antes=len(c.log['mensagens'])
+    resposta=c.ctrl.settleUpdate(sap.updateVersionedActivity(None,onSettled=c.ctrl.settleUpdate))
+    caixas=c.log['mensagens'][antes:]
+    painel=getattr(sap,'conflictDialog',None)
+    caixa=[m for m in caixas if m['tipo']=='warning' and m['titulo']=='Camadas somente leitura']
+    c.check('o 409 do Atualizar trava a camada e diz numa caixa, com o painel de conflitos aberto',
+            not resposta.get('atualizado') and len(caixa)==1 and 'A classe '+COBTER+' ficou somente leitura' in caixa[0]['texto'] and
+            not layer.isEditable() and layer.isReadOnly() and extra.isEditable() and not extra.isReadOnly() and
+            painel is not None and painel.is_open(),(resposta,caixas,layer.isReadOnly(),extra.isReadOnly()))
+    if painel is not None:
+        try: painel.close()
+        except RuntimeError: pass
+    sap.conflictDialog=None
+    if extra.isEditable(): extra.rollBack()
+    # 2. O 409 do Finalizar (merge com conflito no lote).
+    e.sessao_repo=e.lote
+    e.dados_409={'permissoes':{'mudou':True,'somente_leitura':['edgv.'+EXTRA],'aviso':None}}
+    e.pacote_fora={COBTER,EXTRA}; e.sem_escrita={COBTER,EXTRA}
+    antes=len(c.log['mensagens'])
+    try:
+        sap.endActivity({'atividade_id':101,'sem_correcao':False}); erro=None
+    except Exception as error:
+        erro=error
+    caixas=c.log['mensagens'][antes:]
+    painel=getattr(sap,'conflictDialog',None)
+    caixa=[m for m in caixas if m['tipo']=='warning' and m['titulo']=='Camadas somente leitura']
+    c.check('o 409 do Finalizar trava a camada e diz numa caixa, e a atividade segue em execução',
+            erro is not None and getattr(erro,'painelDeConflitos',False) and len(caixa)==1 and
+            'A classe '+EXTRA+' ficou somente leitura neste clone' in caixa[0]['texto'] and extra.isReadOnly() and
+            not extra.startEditing() and painel is not None and painel.is_open(),(str(erro),caixas,extra.isReadOnly()))
+    if painel is not None:
+        try: painel.close()
+        except RuntimeError: pass
+    sap.conflictDialog=None; e.dados_409={}

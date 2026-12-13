@@ -107,7 +107,11 @@ Cenários:
   perda medida antes, não aceita e aceita no diálogo real, o recibo, a camada com
   edição pendente parada no modelo de antes e a guarda do salvamento) e
   `perda_finalizar` (a recusa `script_invalid` com as pendências, o Finalizar sem
-  aceite e com a medida que mudou na aplicação).
+  aceite e com a medida que mudou na aplicação). Na linha de produção editável
+  (4.14.0), no mesmo arquivo: `escrita_perdida` (a camada que o gerente tira da
+  subfase trava no Atualizar, a com edição não salva espera o operador, a posta de
+  volta se libera, o projeto reaberto e o Finalizar) e `escrita_perdida_conflito` (o
+  `permissoes` no 409 do Atualizar e do Finalizar).
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.

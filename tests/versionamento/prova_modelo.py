@@ -31,6 +31,12 @@ O que prova, cada grupo com o estado anterior que reprova:
   com `aceitar_perda`, e o `model.Models` lembrando o digest e a revisão POR
   REPOSITÓRIO (o clone atrás do pai tem documento próprio).
 
+- `linha` (4.14.0, linha de produção editável, SAP 3.67.0): o `permissoes` do Atualizar e
+  do Finalizar, as classes que perderam a escrita só com `mudou` e as frases da camada
+  que ficou somente leitura (quais e por quê, a travada, a com edição não salva e a
+  saída, a que voltou a aceitar edição, o Finalizar). Reprova a 4.13.0 (as funções não
+  existem).
+
 Reprova a 4.9.0: sem `evolucao.py` (nenhuma revisão na tela, nenhuma recusa do modelo
 traduzida) e o `Models` com um digest só para a família.
 
@@ -1049,10 +1055,64 @@ def provar_fase4(E,Q):
           Q.ATRIBUICOES.get('model')=='migração do modelo',Q.resumo(consulta))
 
 
+def provar_linha(E):
+    """Linha de produção editável (4.14.0, SAP 3.67.0): o `permissoes` da resposta, no topo
+    de `dados` (Atualizar) e em `dados.versionamento` (Finalizar); a lista só quando a
+    permissão do clone mudou; a classe com e sem o schema; e as frases da escrita perdida
+    (quais classes e por quê, as camadas travadas, a com edição não salva e a saída, a que
+    voltou a aceitar edição, o Finalizar e o aviso do SAP sem repetir). Reprova a 4.13.0
+    (as funções não existem: o grupo sai com exceção)."""
+    COB='edgv.cobter_massa_dagua_a'; EXT='edgv.infra_extra_p'
+    atualizar={'repo_id':'r1','permissoes':{'mudou':True,'somente_leitura':[COB,EXT],'aviso':None}}
+    finalizar={'versionamento':{'repositorio_id':'r1','permissoes':{'mudou':True,'somente_leitura':[{'schema':'edgv','nome':'cobter_massa_dagua_a'}]}}}
+    check('linha: o permissoes do Atualizar (topo) e do Finalizar (versionamento); None sem a chave',
+          E.permissoes_da_resposta(atualizar)==atualizar['permissoes'] and
+          E.permissoes_da_resposta(finalizar)==finalizar['versionamento']['permissoes'] and
+          E.permissoes_da_resposta({'repo_id':'r1'}) is None and E.permissoes_da_resposta(None) is None,
+          (E.permissoes_da_resposta(atualizar),E.permissoes_da_resposta(finalizar)))
+    check('linha: as classes sem escrita só quando a permissão mudou, na forma de texto e de objeto',
+          E.classes_sem_escrita(atualizar['permissoes'])==[COB,EXT] and
+          E.classes_sem_escrita(E.permissoes_da_resposta(finalizar))==[COB] and
+          E.classes_sem_escrita({'mudou':False,'somente_leitura':[COB]})==[] and E.classes_sem_escrita(None)==[],
+          (E.classes_sem_escrita(atualizar['permissoes']),E.classes_sem_escrita(E.permissoes_da_resposta(finalizar))))
+    check('linha: a classe casa com e sem o schema, e não casa com outra',
+          E.classe_da_lista('cobter_massa_dagua_a',[COB]) and E.classe_da_lista(COB,['cobter_massa_dagua_a']) and
+          not E.classe_da_lista('cobter_massa_dagua_l',[COB]) and not E.classe_da_lista(COB,[]))
+    uma=E.texto_somente_leitura([COB],travadas=['cobter_massa_dagua_a'])
+    check('linha: uma classe, a camada travada, o porquê e que o salvo integra',
+          uma==('A classe cobter_massa_dagua_a ficou somente leitura neste clone: o gerente a tirou desta subfase da linha '
+                'de produção, e nada mais se grava nela. O que você já tinha salvo continua e integra no Finalizar. A camada '
+                'cobter_massa_dagua_a saiu do modo de edição e está somente leitura no QGIS.'),uma)
+    duas=E.texto_somente_leitura([COB,EXT],travadas=['cobter_massa_dagua_a'],pendentes=['infra_extra_p'])
+    check('linha: duas classes no plural, e a camada com edição não salva fica com ela, com a saída',
+          duas.startswith('As classes cobter_massa_dagua_a, infra_extra_p ficaram somente leitura neste clone: o gerente as '
+                          'tirou desta subfase') and
+          'A camada infra_extra_p tem edição não salva, que não se grava mais: ela fica na tela, e o salvamento recusa antes '
+          'de enviar. Copie para outra camada o que quiser aproveitar e descarte a edição; descartada, a camada fica somente '
+          'leitura.' in duas,duas)
+    volta=E.texto_somente_leitura([],liberadas=['cobter_massa_dagua_a'])
+    check('linha: a camada que volta a aceitar edição, sem frase de classe perdida',
+          volta=='A camada cobter_massa_dagua_a voltou a aceitar edição: o gerente pôs a classe de novo nesta subfase.',volta)
+    fim=E.texto_somente_leitura([COB],quando='finalizar')
+    check('linha: no Finalizar, somente leitura antes de integrar, e o salvo integrou',
+          fim==('A classe cobter_massa_dagua_a ficou somente leitura no clone antes de integrar: o gerente a tirou desta '
+                'subfase da linha de produção. O que você já tinha salvo nela integrou.'),fim)
+    aviso='A subfase não edita mais edgv.cobter_massa_dagua_a.'
+    com=E.texto_somente_leitura([COB],aviso=aviso); repetido=E.texto_somente_leitura([COB],aviso='somente leitura neste clone')
+    check('linha: o aviso do SAP no fim, sem repetir o que a frase já diz, e nada sem classe',
+          com.endswith(' '+aviso) and repetido.count('somente leitura neste clone')==1 and
+          E.texto_somente_leitura([],aviso=aviso)=='',(com,repetido))
+    pendente=E.texto_sem_escrita_pendente('infra_extra_p')
+    check('linha: a recusa do salvamento da camada pendente diz o porquê e a saída',
+          'A classe da camada infra_extra_p ficou somente leitura neste clone' in pendente and 'Saída: copie' in pendente and
+          'descartada, ela fica somente leitura' in pendente,pendente)
+
+
 def rodar():
     RESULTS.clear()
     m=carregar()
-    for nome,funcao in (('fase3',lambda:provar_fase3(m['evolucao'])),
+    for nome,funcao in (('linha',lambda:provar_linha(m['evolucao'])),
+                        ('fase3',lambda:provar_fase3(m['evolucao'])),
                         ('fase4',lambda:provar_fase4(m['evolucao'],m['qualidade'])),
                         ('fase2',lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model'])),
                         ('frases',lambda:provar_frases(m['evolucao'])),
@@ -1068,6 +1128,19 @@ def rodar():
 def degradacoes(m):
     """Versões erradas plausíveis da saída real, uma por vez (a prova tem de reprovar cada uma)."""
     E=m['evolucao']; M=m['model']; Q=m['qualidade']
+    # Linha de produção editável (4.14.0): o permissoes lido só do topo (perde o do
+    # Finalizar), a lista sem olhar `mudou`, a classe só pelo nome inteiro, a frase sem o
+    # porquê e a camada pendente dita como travada.
+    yield 'linha: permissoes lido só do topo de dados',E,'permissoes_da_resposta',\
+        lambda dados:(dados or {}).get('permissoes') if isinstance((dados or {}).get('permissoes'),dict) else None
+    yield 'linha: classes sem escrita sem olhar mudou',E,'classes_sem_escrita',\
+        lambda permissoes:E._lista_classes((permissoes or {}).get('somente_leitura'))
+    yield 'linha: classe só pelo nome inteiro',E,'classe_da_lista',lambda classe,lista:str(classe) in [str(c) for c in lista or []]
+    yield 'linha: a frase sem o porquê nem as camadas',E,'texto_somente_leitura',\
+        lambda classes,travadas=(),pendentes=(),liberadas=(),aviso=None,quando='atualizar':\
+            ('Camadas somente leitura: '+', '.join(classes)+'.') if classes else ''
+    yield 'linha: a recusa do salvamento sem a saída',E,'texto_sem_escrita_pendente',\
+        lambda camada:'A camada '+camada+' está somente leitura.'
     # Fase 3 (4.12.0): o cabeçalho e a recusa da 4.11.0, a perda aceita da 4.11.0 (só a
     # contagem, sem classe nem recibo), o recibo calado, as recusas do roteiro sem o
     # detalhe, os passos calados, a coluna sem o "não informada" e a dica em UTC.
@@ -1298,7 +1371,8 @@ def main():
                 restaurar=lambda modulo=modulo,atributo=atributo,original=original:setattr(modulo,atributo,original)
             try:
                 RESULTS.clear()
-                for funcao in (lambda:provar_fase3(m['evolucao']),lambda:provar_fase4(m['evolucao'],m['qualidade']),
+                for funcao in (lambda:provar_linha(m['evolucao']),
+                               lambda:provar_fase3(m['evolucao']),lambda:provar_fase4(m['evolucao'],m['qualidade']),
                                lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model']),
                                lambda:provar_frases(m['evolucao']),
                                lambda:provar_kinds(m['evolucao']),

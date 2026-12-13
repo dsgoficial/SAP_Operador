@@ -219,6 +219,9 @@ class RemoteSapCtrl(SapCtrl):
             motivo = self.askLossAcceptance(error, 'Finalizar', data.get('aceitar_perda'))
             return self.endActivity(evolucao.com_aceite(data, motivo))
         except VersioningConflict as conflict:
+            # 4.14.0: a atividade segue em execução, e a permissão do clone já se regravou
+            # antes da integração: a camada da classe tirada da subfase trava agora.
+            self.showWriteLoss(self.refusalData(conflict), 'atualizar')
             opened = self.resolveVersioningConflict(
                 conflict.answer, action='Finalizar', onAccepted=lambda: self.finishAfterConflicts(data)
             )
@@ -305,7 +308,10 @@ class RemoteSapCtrl(SapCtrl):
         # que o merge aplicado dispensou (`ampliacao.dispensadas`, SAP 3.64.0).
         for frase in (evolucao.texto_aguardando_sessao(
                           evolucao.classes_aguardando_sessao_da_resposta(body.get('dados')), quando='finalizar'),
-                      evolucao.texto_dispensadas(body.get('dados'))):
+                      evolucao.texto_dispensadas(body.get('dados')),
+                      # 4.14.0: a classe que ficou somente leitura antes de integrar (o
+                      # projeto se limpa em seguida: só a frase).
+                      self.applyWriteLoss(body.get('dados'), 'finalizar', travar=False).get('texto')):
             if frase:
                 message = '{0} {1}'.format(message, frase) if message else frase
         # A sessão descartada por superada: decisão a refazer, em destaque.
@@ -501,6 +507,8 @@ class RemoteSapCtrl(SapCtrl):
             try:
                 response = self.postShowingSessionWarnings(url, evolucao.com_aceite({}, aceitarPerda), parent)
             except VersioningConflict as conflict:
+                # 4.14.0: a permissão do clone se regrava antes do pull; o conflito não a desfaz.
+                self.showWriteLoss(self.refusalData(conflict), 'atualizar', parent)
                 pending = {
                     'atualizado': False, 'erro': True,
                     'mensagem': 'O clone não foi atualizado: há conflitos com {0} a decidir. '
@@ -572,6 +580,14 @@ class RemoteSapCtrl(SapCtrl):
                 answer['classesMexidas'] = mexidas
             if pacote.get('o_que_fazer_classe_retirada') and mexidas:
                 answer['mensagem'] = '{0} {1}'.format(answer['mensagem'], pacote['o_que_fazer_classe_retirada'])
+            # 4.14.0 (linha de produção editável, SAP 3.67.0): a classe que o gerente tirou
+            # da subfase ficou somente leitura no clone; a camada aberta dela sai do modo de
+            # edição e trava, e a mensagem diz quais e por quê.
+            escrita = self.applyWriteLoss(dados, 'atualizar')
+            if escrita.get('texto'):
+                answer['mensagem'] = '{0} {1}'.format(answer['mensagem'], escrita['texto'])
+            if escrita.get('permissoes') is not None:
+                answer['permissoes'] = escrita
             # "Composto automaticamente" (2026-12-11): o que o serviço compôs sem conflito,
             # do SAP (`dados.compostas`) e da sessão aceita; sem nenhuma, a mensagem de sempre.
             # `compostasMostradas` diz a quem recebe a resposta que a janela já a disse.
@@ -685,6 +701,45 @@ class RemoteSapCtrl(SapCtrl):
         except Exception:
             camadas = []
         return evolucao.situacao_classes(novas, camadas, antes, depois, recebidas, aReceber, aSessao)
+
+    def applyWriteLoss(self, dados, quando='atualizar', travar=True):
+        """4.14.0 (linha de produção editável, SAP 3.67.0): o `permissoes` da resposta do
+        Atualizar ou do Finalizar. Com `mudou`, relê o pacote (a camada tirada sai de
+        "Carregar camadas", e a posta de volta entra); com `travar`, as camadas abertas do
+        clone cuja classe perdeu a escrita saem do modo de edição e travam (a com edição não
+        salva fica com ela até o operador decidir), e a travada antes cuja classe voltou à
+        subfase se libera (`painel.apply_write_loss`). Devolve {'permissoes', 'classes',
+        'travadas', 'pendentes', 'liberadas', 'texto'}; {} quando o SAP não manda a chave."""
+        permissoes = evolucao.permissoes_da_resposta(dados)
+        if permissoes is None:
+            return {}
+        classes = evolucao.classes_sem_escrita(permissoes)
+        relato = {'travadas': [], 'pendentes': [], 'liberadas': []}
+        if travar:
+            if permissoes.get('mudou'):
+                self.refreshActivityPackage()
+            try:
+                from SAP_Operador.modules.versionamento import camadas, painel
+                versionamento = self.activityDataModel.getVersioning() or {}
+                pacote = self.activityDataModel.getLayers() if permissoes.get('mudou') else None
+                layers = painel.repo_layers(camadas.base(versionamento, self.sapApi.getServer()), versionamento.get('repo_id'))
+                relato = painel.apply_write_loss(layers, classes, pacote)
+            except Exception as error:
+                from qgis.core import QgsMessageLog, Qgis
+                QgsMessageLog.logMessage('Camadas sem escrita não travadas ({0}).'.format(error),
+                                         'SAP Versionamento', Qgis.MessageLevel.Warning)
+        texto = evolucao.texto_somente_leitura(classes, relato['travadas'], relato['pendentes'], relato['liberadas'],
+                                               permissoes.get('aviso'), quando)
+        return dict(relato, permissoes=permissoes, classes=classes, texto=texto)
+
+    def showWriteLoss(self, dados, quando='atualizar', parent=None):
+        """O `permissoes` que vem no 409 com sessão do Atualizar ou do Finalizar (a atividade
+        segue em execução, e o clone já ficou com a permissão da etapa): trava as camadas e
+        diz numa caixa de aviso própria. Devolve o texto mostrado, ou ''."""
+        texto = self.applyWriteLoss(dados, quando).get('texto') or ''
+        if texto:
+            self.showWarningMessageBox(parent or self.qgis.getMainWindow(), 'Camadas somente leitura', texto)
+        return texto
 
     def cloneDatasets(self):
         """Os datasets do clone da atividade (`GET /repos/{repo}/datasets` pelo repasse, pela

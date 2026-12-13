@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 4.14.0
+
+Requer o SAP 3.67.0 (a linha de produção se edita com o lote rodando: o gerente põe e tira camada da subfase, e o Atualizar e o Finalizar regravam a permissão do clone da atividade com a da etapa, pela tarefa `clone_permissions` do motor). Contra o SAP 3.66.0, a resposta não traz `permissoes`, e o plugin segue como na 4.13.0.
+
+Novas funcionalidades:
+- Camada que o gerente tira da subfase com a atividade em curso: no "Atualizar com o lote" (e no "Atualizar com o lote antes" do Finalizar), a camada aberta da classe sai do modo de edição e fica somente leitura no QGIS, e a mensagem diz quais classes e por quê. O que o operador já salvou nela continua e integra no Finalizar; nada mais se grava nela.
+- Camada com edição não salva nessa classe: nada se descarta sem o operador. Ela fica com a edição na tela, e o salvamento recusa antes de enviar, com a saída (copiar para outra camada o que quiser aproveitar e descartar); descartada a edição, a camada trava. O Finalizar e a pausa, que salvam antes, param na mesma recusa.
+- Dividir, fundir, depreciar e mudar de classe na camada travada recusam antes de enviar.
+- O 409 com conflito do Atualizar e do Finalizar também trava a camada (a permissão do clone se regrava antes da integração) e diz numa caixa de aviso. No Finalizar concluído, a mensagem diz a classe que ficou somente leitura antes de integrar.
+- O pacote se relê quando a permissão muda: a camada tirada sai de "Carregar camadas" (ao abrir a atividade de novo ela não carrega, como qualquer camada fora da subfase), e o menu de aquisição aberto se refaz. No projeto do QGIS salvo e reaberto, a camada que ficou somente leitura volta somente leitura.
+- Classe posta de volta na subfase: no Atualizar seguinte, a camada travada volta a aceitar edição, e a mensagem diz.
+- A 3.67.0 sobe o piso do SAP Operador para 4.14.0.
+
 ## 4.13.0
 
 Requer o SAP 3.66.0 (o motor de versionamento na fase 4: classe e geometria, com o renome, a retirada, a divisão e a fusão de classe, a troca do tipo geométrico e a precisão das coordenadas; obra "o motor de versionamento versiona o modelo"). Contra o SAP 3.65.0, nenhuma revisão mexe em classe, e o plugin segue como na 4.12.0.

@@ -355,6 +355,12 @@ class Estado:
         # `respostaComMergeAberto` de `ciclo_atividade.js`. `recusa_frase` é a frase do SAP
         # na recusa `recusa_modelo` (a `open_session` da própria atividade).
         self.merge_aberto=None; self.recusa_frase=None
+        # Linha de produção editável (SAP 3.67.0, 4.14.0): `sem_escrita` são as classes que
+        # a permissão do clone deixou somente leitura (`clone_permissions` do motor); o
+        # salvamento nelas recusa com `permission`, como o motor, e fica em
+        # `salvamentos_sem_permissao`. `dados_409` entra nos `dados` do 409 com sessão do
+        # `atualizar` e do `finaliza` (o `permissoes` que o SAP manda junto).
+        self.sem_escrita=set(); self.salvamentos_sem_permissao=[]; self.dados_409={}
 
     # Campo e classe acrescentados (fase 2) ---------------------------------------------
 
@@ -833,6 +839,13 @@ class Estado:
             # Como o serviço: a classe que não existe (ou aposentada, só leitura) recusa.
             self.salvamentos_recusados.append(copy.deepcopy(body))
             return 409,{'error':'Classe '+dataset+' ausente no repositório; nada foi gravado.','code':'class_not_found'}
+        if dataset in self.sem_escrita:
+            # Como o motor (`permissions.rs`): classe fora da permissão do clone, nada se grava.
+            self.salvamentos_sem_permissao.append(copy.deepcopy(body))
+            return 409,{'error':'Salvamento recusado.','code':'model_violation',
+                        'violations':[{'dataset':dataset,'id':f.get('id') if isinstance(f,dict) else f,'field':None,'code':'permission',
+                                       'detail':'a etapa desta atividade não edita '+dataset}
+                                      for f in (body.get('inserts') or [])+(body.get('updates') or [])+(body.get('deletes') or [])]}
         if body.get('expected_generation')!=self.generation:
             return 409,{'error':'Geração vencida.','code':'stale_generation'}
         # `geometry_wkb` (capability `save_wkb`): guardado em GeoJSON, como o serviço o devolve.
@@ -1008,7 +1021,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(409,{'version':'3.32.0','success':False,'message':'A integração da atividade tem conflitos.',
                                            'dados':{'sessao_id':estado.sessao,'repo_id':estado.sessao_repo,
                                                     'conflitos':[{'dataset':i['dataset'],'id':i['feature_id']} for i in pending],
-                                                    **({'avisos_sessao':list(estado.avisos_409)} if estado.avisos_409 else {})}})
+                                                    **({'avisos_sessao':list(estado.avisos_409)} if estado.avisos_409 else {}),
+                                                    **copy.deepcopy(estado.dados_409)}})
                 # As composições automáticas (3.59.0) como o `finaliza` do SAP as manda
                 # (distribuicao_ctrl.js e ciclo_atividade.js): no topo de `dados` e dentro de
                 # `versionamento`, a saída da integração, onde o 4.7.0 as procurava.
@@ -1066,7 +1080,8 @@ class Handler(BaseHTTPRequestHandler):
                     estado.sessao_guardada={'sessao_id':estado.sessao,'repo_id':estado.atividade}
                     return self._send(409,{'version':'3.32.0','success':False,'message':'Há '+str(len(pending))+' conflito(s) entre o seu trabalho e o que já foi integrado.',
                                            'dados':{'sessao_id':estado.sessao,'repo_id':estado.atividade,'conflitos':len(pending),
-                                                    **({'avisos_sessao':list(estado.avisos_409)} if estado.avisos_409 else {})}})
+                                                    **({'avisos_sessao':list(estado.avisos_409)} if estado.avisos_409 else {}),
+                                                    **copy.deepcopy(estado.dados_409)}})
                 for dataset,changes in estado.pull_mudancas.items():
                     for identity,feature in changes.items(): estado.features[dataset][identity]=copy.deepcopy(feature)
                 if estado.pull_mudancas: estado.generation+=1

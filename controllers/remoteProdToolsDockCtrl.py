@@ -647,10 +647,13 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         self.externalSession = None
         sapApi = self.sap.sapApi
         camadas.conectar(sapApi.getServer(), sapApi.getToken, sapApi._reAuth)
+        from SAP_Operador.modules.versionamento import provider as versioningProvider
         reopened = []
         for layer in self.qgis.getLoadedVectorLayers():
             if camadas.ehVersionada(layer) and not layer.isValid():
                 layer.setDataSource(layer.source(), layer.name(), layer.providerType())
+                # 4.14.0: a camada cuja classe perdeu a escrita no clone volta somente leitura.
+                versioningProvider.reapply_lost_write(layer)
                 reopened.append(layer.id())
         # O salvamento que ficou sem resposta (QGIS fechado depois do envio):
         # o operador sabe se ele chegou antes de redesenhar (J3).
@@ -998,7 +1001,10 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                 answer = dict(answer, mensagem='{0} {1}'.format(answer.get('mensagem') or '', campos).strip())
             # A classe recebida no Atualizar (P12): o menu de aquisição aberto se refaz
             # com os botões dela, do pacote relido.
-            if (answer.get('classesRecebidas') or answer.get('classesMexidas')) and getattr(self, 'acquisitionMenu', None):
+            # 4.14.0: também quando a classe perdeu a escrita ou voltou à subfase.
+            escrita = answer.get('permissoes') or {}
+            if (answer.get('classesRecebidas') or answer.get('classesMexidas') or escrita.get('classes') or
+                    escrita.get('liberadas')) and getattr(self, 'acquisitionMenu', None):
                 self.loadMenu()
             # 4.13.0 (fase 4): as feições da classe dividida, fundida ou transferida mudaram
             # de camada; a camada de destino carrega, com o estilo do pacote relido, quando
