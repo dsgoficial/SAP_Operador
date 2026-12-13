@@ -714,6 +714,10 @@ class RemoteSapCtrl(SapCtrl):
         if permissoes is None:
             return {}
         classes = evolucao.classes_sem_escrita(permissoes)
+        # O ESTADO, não só a mudança (SAP 3.67.0): trava também a classe que ficou sem
+        # escrita num pedido cuja resposta se perdeu; a já travada não se relata de novo.
+        atuais = evolucao.classes_sem_escrita_atual(permissoes)
+        perdidas = classes + [c for c in atuais if not evolucao.classe_da_lista(c, classes)]
         relato = {'travadas': [], 'pendentes': [], 'liberadas': []}
         if travar:
             if permissoes.get('mudou'):
@@ -723,11 +727,13 @@ class RemoteSapCtrl(SapCtrl):
                 versionamento = self.activityDataModel.getVersioning() or {}
                 pacote = self.activityDataModel.getLayers() if permissoes.get('mudou') else None
                 layers = painel.repo_layers(camadas.base(versionamento, self.sapApi.getServer()), versionamento.get('repo_id'))
-                relato = painel.apply_write_loss(layers, classes, pacote)
+                relato = painel.apply_write_loss(layers, perdidas, pacote)
             except Exception as error:
                 from qgis.core import QgsMessageLog, Qgis
                 QgsMessageLog.logMessage('Camadas sem escrita não travadas ({0}).'.format(error),
                                          'SAP Versionamento', Qgis.MessageLevel.Warning)
+        if not classes and (relato['travadas'] or relato['pendentes']):
+            classes = atuais
         texto = evolucao.texto_somente_leitura(classes, relato['travadas'], relato['pendentes'], relato['liberadas'],
                                                permissoes.get('aviso'), quando)
         return dict(relato, permissoes=permissoes, classes=classes, texto=texto)

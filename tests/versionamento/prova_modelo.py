@@ -1075,6 +1075,13 @@ def provar_linha(E):
           E.classes_sem_escrita(E.permissoes_da_resposta(finalizar))==[COB] and
           E.classes_sem_escrita({'mudou':False,'somente_leitura':[COB]})==[] and E.classes_sem_escrita(None)==[],
           (E.classes_sem_escrita(atualizar['permissoes']),E.classes_sem_escrita(E.permissoes_da_resposta(finalizar))))
+    # O ESTADO (achado da revisão cruzada): o pedido que mudou a permissão pode se
+    # perder, e o Atualizar seguinte vem com `mudou` falso e o estado.
+    estado={'mudou':False,'somente_leitura':[],'somente_leitura_atual':[COB],'aviso':None}
+    check('linha: as classes sem escrita agora, mudando ou não, e [] sem a chave',
+          E.classes_sem_escrita_atual(estado)==[COB] and E.classes_sem_escrita(estado)==[] and
+          E.classes_sem_escrita_atual(atualizar['permissoes'])==[] and E.classes_sem_escrita_atual(None)==[],
+          E.classes_sem_escrita_atual(estado))
     check('linha: a classe casa com e sem o schema, e não casa com outra',
           E.classe_da_lista('cobter_massa_dagua_a',[COB]) and E.classe_da_lista(COB,['cobter_massa_dagua_a']) and
           not E.classe_da_lista('cobter_massa_dagua_l',[COB]) and not E.classe_da_lista(COB,[]))
@@ -1099,9 +1106,11 @@ def provar_linha(E):
                 'subfase da linha de produção. O que você já tinha salvo nela integrou.'),fim)
     aviso='A subfase não edita mais edgv.cobter_massa_dagua_a.'
     com=E.texto_somente_leitura([COB],aviso=aviso); repetido=E.texto_somente_leitura([COB],aviso='somente leitura neste clone')
-    check('linha: o aviso do SAP no fim, sem repetir o que a frase já diz, e nada sem classe',
+    # O aviso SOZINHO aparece (achado da revisão cruzada): é a recusa do motor, e a
+    # camada tirada continua editável. Reprova a entrega da frente, que o calava.
+    check('linha: o aviso do SAP no fim, sem repetir o que a frase já diz, e sozinho sem classe',
           com.endswith(' '+aviso) and repetido.count('somente leitura neste clone')==1 and
-          E.texto_somente_leitura([],aviso=aviso)=='',(com,repetido))
+          E.texto_somente_leitura([],aviso=aviso)==aviso and E.texto_somente_leitura([])=='',(com,repetido))
     pendente=E.texto_sem_escrita_pendente('infra_extra_p')
     check('linha: a recusa do salvamento da camada pendente diz o porquê e a saída',
           'A classe da camada infra_extra_p ficou somente leitura neste clone' in pendente and 'Saída: copie' in pendente and
@@ -1135,6 +1144,7 @@ def degradacoes(m):
         lambda dados:(dados or {}).get('permissoes') if isinstance((dados or {}).get('permissoes'),dict) else None
     yield 'linha: classes sem escrita sem olhar mudou',E,'classes_sem_escrita',\
         lambda permissoes:E._lista_classes((permissoes or {}).get('somente_leitura'))
+    yield 'linha: o estado ignorado (só a mudança)',E,'classes_sem_escrita_atual',lambda permissoes:[]
     yield 'linha: classe só pelo nome inteiro',E,'classe_da_lista',lambda classe,lista:str(classe) in [str(c) for c in lista or []]
     yield 'linha: a frase sem o porquê nem as camadas',E,'texto_somente_leitura',\
         lambda classes,travadas=(),pendentes=(),liberadas=(),aviso=None,quando='atualizar':\

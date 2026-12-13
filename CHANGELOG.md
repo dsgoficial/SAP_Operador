@@ -2,7 +2,7 @@
 
 ## 4.14.0
 
-Requer o SAP 3.67.0 (a linha de produção se edita com o lote rodando: o gerente põe e tira camada da subfase, e o Atualizar e o Finalizar regravam a permissão do clone da atividade com a da etapa, pela tarefa `clone_permissions` do motor). Contra o SAP 3.66.0, a resposta não traz `permissoes`, e o plugin segue como na 4.13.0.
+Requer o SAP 3.67.0 (a linha de produção se edita com o lote rodando: o gerente põe e tira camada da subfase, e o Atualizar e o Finalizar regravam a permissão do clone da atividade com a da etapa, pela tarefa `clone_permissions_replace` do motor). Contra o SAP 3.66.0, a resposta não traz `permissoes`, e o plugin segue como na 4.13.0. A resposta traz também o estado (`somente_leitura_atual`), e o plugin trava a camada a cada Atualizar, mesmo quando o pedido que mudou a permissão se perdeu no 409 do pull longo; o aviso do SAP sozinho (a recusa do motor) aparece.
 
 Novas funcionalidades:
 - Camada que o gerente tira da subfase com a atividade em curso: no "Atualizar com o lote" (e no "Atualizar com o lote antes" do Finalizar), a camada aberta da classe sai do modo de edição e fica somente leitura no QGIS, e a mensagem diz quais classes e por quê. O que o operador já salvou nela continua e integra no Finalizar; nada mais se grava nela.

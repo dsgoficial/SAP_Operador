@@ -356,7 +356,7 @@ class Estado:
         # na recusa `recusa_modelo` (a `open_session` da própria atividade).
         self.merge_aberto=None; self.recusa_frase=None
         # Linha de produção editável (SAP 3.67.0, 4.14.0): `sem_escrita` são as classes que
-        # a permissão do clone deixou somente leitura (`clone_permissions` do motor); o
+        # a permissão do clone deixou somente leitura (`clone_permissions_replace` do motor); o
         # salvamento nelas recusa com `permission`, como o motor, e fica em
         # `salvamentos_sem_permissao`. `dados_409` entra nos `dados` do 409 com sessão do
         # `atualizar` e do `finaliza` (o `permissoes` que o SAP manda junto).
