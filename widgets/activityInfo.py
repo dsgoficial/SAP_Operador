@@ -22,6 +22,15 @@ class ActivityInfo(Widget, IActivityInfoWidget):
         self.versioningButton.setObjectName('versioningButton')
         self.versioningButton.clicked.connect(self.showVersioning)
         self.versioningButton.setVisible(False)
+        # "Liberar camada" (exceção de escopo, 4.15.0): só na atividade versionada com
+        # contexto, do próprio operador e fora de campo (`canReleaseLayer` do controlador).
+        self.releaseLayerButton = QtWidgets.QPushButton('Liberar camada', self)
+        self.releaseLayerButton.setObjectName('releaseLayerButton')
+        self.releaseLayerButton.setToolTip(
+            'Libera nesta atividade, com justificativa, uma classe do contexto que a subfase não edita.')
+        self.releaseLayerButton.clicked.connect(self.releaseLayer)
+        self.releaseLayerButton.setVisible(False)
+        self.releaseAvailable = False
         self.qgis = QgisApi()
 
     def finish(self, b):
@@ -35,6 +44,12 @@ class ActivityInfo(Widget, IActivityInfoWidget):
         except Exception as e:
             self.showErrorMessageBox('Aviso', str(e))
 
+    def releaseLayer(self):
+        try:
+            self.getController().showReleaseLayerDialog()
+        except Exception as e:
+            self.showErrorMessageBox('Aviso', str(e))
+
     def showVersioning(self):
         try:
             self.getController().showVersioningPanel()
@@ -45,6 +60,7 @@ class ActivityInfo(Widget, IActivityInfoWidget):
         visible = not hide
         self.endActivityButton.setVisible(visible)
         self.reportErrorButton.setVisible(visible)
+        self.releaseLayerButton.setVisible(visible and self.releaseAvailable)
 
     def addObservation(self, title, description):
         self.layout.addWidget(
@@ -101,6 +117,11 @@ class ActivityInfo(Widget, IActivityInfoWidget):
         if callable(isVersioned) and isVersioned():
             self.versioningButton.setVisible(True)
             layout.addWidget(self.versioningButton)
+        canRelease = getattr(self.getController(), 'canReleaseLayer', None)
+        self.releaseAvailable = bool(callable(canRelease) and canRelease())
+        if self.releaseAvailable:
+            self.releaseLayerButton.setVisible(True)
+            layout.addWidget(self.releaseLayerButton)
         self.layout.addLayout(layout)
 
     

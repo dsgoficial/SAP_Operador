@@ -44,6 +44,7 @@ icons/                   # Ícones e imagens
 - **Builder**: `ProductionToolsBuilder/Director`, `ActivityWidgetDirector`
 - **Interfaces**: Classes abstratas com prefixo `I` (ex: `IQgisApi`, `ISapApi`)
 - **Dependency Injection**: Controllers recebem dependências no construtor
+- **Contexto e exceção de escopo (4.15.0)**: o `versionamento.contexto` do pacote (o clone do LOTE) abre somente leitura no grupo "Contexto (somente leitura)", e "Liberar camada" pede a exceção de escopo ao SAP; o código mora em `modules/qgis/contextoVersionado.py`, fora de `modules/versionamento/` (que vai igual ao SAP Gerente), e no `remoteProdToolsDockCtrl.py`
 - **Ferramentas de Edição (4.6.0)**: na atividade de Edição (`tipo_fase_id` 4) em execução, "Gerar carta" e "Ferramentas de edição" chamam a Ferramentas de Edição instalada, achada em `qgis.utils.plugins` e nunca importada; o contrato (versão mínima 2.6.0, `INTEGRACAO_SAP_OPERADOR`) e as mensagens estão em `modules/qgis/ferramentasEdicao.py`
 
 ## Convenções

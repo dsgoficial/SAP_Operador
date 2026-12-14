@@ -361,6 +361,19 @@ class Estado:
         # `salvamentos_sem_permissao`. `dados_409` entra nos `dados` do 409 com sessão do
         # `atualizar` e do `finaliza` (o `permissoes` que o SAP manda junto).
         self.sem_escrita=set(); self.salvamentos_sem_permissao=[]; self.dados_409={}
+        # O contexto e a exceção de escopo (SAP 3.68.0, 4.15.0). `contexto` entra no pacote como
+        # `versionamento.contexto` (None: o SAP anterior, sem a chave); com ele, o clone do LOTE
+        # responde à leitura do operador pelo repasse (datasets, model, status, extent,
+        # features), com as classes e feições de `lote_specs` e `lote_features` (o nome é o do
+        # serviço, `schema.nome`), e recusa a escrita com 403, como o SAP: o operador lê o clone
+        # do lote e não grava nele (`escritas_no_lote`). `POST .../excecao_escopo` grava a exceção
+        # em `excecoes` e amplia o clone da ATIVIDADE com a classe e as feições do lote que tocam
+        # a UT (`clone_extend`); `recusar_excecao` = (status, codigo, frase) recusa;
+        # `rota_excecao` False responde 404, como o SAP anterior.
+        self.contexto=None; self.lote_specs={}; self.lote_features={}; self.lote_generation=40
+        self.escritas_no_lote=[]; self.excecoes=[]; self.excecoes_pedidas=[]; self.recusar_excecao=None
+        self.rota_excecao=True
+        self.ut_bbox=(-51.02,-30.02,-50.9,-29.95)
 
     # Campo e classe acrescentados (fase 2) ---------------------------------------------
 
@@ -768,11 +781,20 @@ class Estado:
             # (prova_andamento.py, `atualizar_com_a_base`) põe 'integracao', como o
             # SAP 3.0 faz na atividade de etapa 6 (`completarPacote`).
             dados['versionamento']={'repo_id':self.atividade,'servico':SERVICE,'papel':getattr(self,'papel',None) or 'atividade',
-                                    'datasets':[{'schema':'edgv','nome':n,'dataset':n} for n in self.specs]}
+                                    # A classe com o nome do serviço (`edgv.x`, a liberada por exceção) vem como o SAP a manda.
+                                    'datasets':[{'schema':'edgv','nome':n.split('.')[-1],'dataset':n} for n in self.specs]}
             if self.dado_producao_id is not None: dados['versionamento']['dado_producao_id']=self.dado_producao_id
             # SAP 3.66.0 (`identidade.saidaDaAtividade`): as classes da atividade que a base tirou.
             dados['versionamento']['classes_retiradas']=copy.deepcopy(self.classes_retiradas)
             dados['versionamento']['o_que_fazer_classe_retirada']=self.o_que_fazer if self.classes_retiradas else None
+            if self.contexto is not None:
+                # Como `contextoDoPacote` (ciclo_atividade.js): `editaveis` são as classes do clone da
+                # atividade, que passam a ter a liberada por exceção; o pacote lista as exceções.
+                contexto=copy.deepcopy(self.contexto)
+                contexto['editaveis']=list(contexto.get('editaveis') or [])+[
+                    x['classe'] for x in self.excecoes if x['classe'] not in (contexto.get('editaveis') or [])]
+                dados['versionamento']['contexto']=contexto
+                dados['versionamento']['excecoes']=copy.deepcopy(self.excecoes)
         else:
             # Tipo 2 de um servidor antigo: banco de produção fictício (domínio
             # reservado .invalid) e a credencial efêmera.
@@ -1099,6 +1121,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not estado.rota_sessao:
                     return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
                 return self._send(200,{'version':'3.32.0','success':True,'message':'ok','dados':estado.sessao_guardada})
+            if path.startswith('/api/versionamento/atividade/') and path.endswith('/excecao_escopo'):
+                return self._excecao(method,path,body)
             if path.startswith('/api/versionamento/atividade/') or path.startswith('/api/versionamento/lote/'):
                 found=self._conflitos_sap(method,path,body)
                 if found is not None: return found
@@ -1192,6 +1216,93 @@ class Handler(BaseHTTPRequestHandler):
         item['review']=review; estado.revisoes.append((via,dataset,identity,dict(review)))
         return send({'review':review})
 
+    def _excecao(self,method,path,body):
+        """A exceção de escopo do SAP 3.68.0 (`/api/versionamento/atividade/:id/excecao_escopo`)."""
+        estado=self.estado
+        if not estado.rota_excecao:
+            return self._send(404,{'message':'Rota ausente no servidor falso: '+path})
+        if method=='GET':
+            # Como `excecao.listarComAcesso`: {atividade_id, excecoes}.
+            return self._send(200,{'version':'3.68.0','success':True,'message':'ok',
+                                   'dados':{'atividade_id':101,'excecoes':copy.deepcopy(estado.excecoes)}})
+        estado.excecoes_pedidas.append(copy.deepcopy(body))
+        if estado.recusar_excecao:
+            status,codigo,frase=estado.recusar_excecao
+            return self._send(status,{'version':'3.68.0','success':False,'codigo':codigo,'message':frase})
+        classe=str((body or {}).get('classe') or ''); justificativa=str((body or {}).get('justificativa') or '').strip()
+        if len(justificativa)<10:
+            return self._send(400,{'version':'3.68.0','success':False,
+                                   'message':'A justificativa da exceção de escopo precisa de ao menos 10 caracteres: ela vai à '
+                                             'reconfirmação com cada feição editada na classe.'})
+        if classe not in estado.lote_specs:
+            return self._send(409,{'version':'3.68.0','success':False,'codigo':'classe_fora_do_lote',
+                                   'message':'O clone do lote não tem a classe '+classe+'. Nada foi alterado.'})
+        existente=next((x for x in estado.excecoes if x['classe']==classe),None)
+        if existente is not None:
+            # Como `excecao.registrar`: o pedido repetido não grava de novo.
+            return self._send(200,{'version':'3.68.0','success':True,'message':'Classe '+classe+' liberada na atividade',
+                                   'dados':{'excecao':copy.deepcopy(existente),'excecoes':copy.deepcopy(estado.excecoes),
+                                            'ja_registrada':True,'recebida':True,'ampliacao':None,'permissoes':None,'aviso':None}})
+        # `clone_extend`: a classe chega ao clone da atividade com as feições do lote que tocam a UT.
+        x0,y0,x1,y1=estado.ut_bbox
+        dentro=[f for f in estado.lote_features[classe].values() if f.get('geometry') and
+                not (lambda b:b[2]<x0 or b[0]>x1 or b[3]<y0 or b[1]>y1)(_bounds(f['geometry']))]
+        estado.acrescentar_classe(copy.deepcopy(estado.lote_specs[classe]),dentro)
+        registro={'id':len(estado.excecoes)+1,'atividade_id':101,'classe':classe,'justificativa':justificativa,
+                  'usuario_uuid':str(uuid.UUID(int=1)),'data':'2026-12-14T21:00:00Z'}
+        estado.excecoes.append(registro)
+        # A resposta de `excecao.registrar`: `ampliacao` e `permissoes` no formato do Atualizar.
+        dados={'excecao':copy.deepcopy(registro),'excecoes':copy.deepcopy(estado.excecoes),'ja_registrada':False,'recebida':True,
+               'ampliacao':{'atualizacao_id':None,'classes_recebidas':[classe],'ja_tinha':[],'feicoes':len(dentro),'avisos':[],
+                            'aguardando_lote':[]},
+               'permissoes':{'mudou':True,'somente_leitura':[],'somente_leitura_atual':[],'aviso':None},
+               'aviso':None}
+        return self._send(200,{'version':'3.68.0','success':True,'message':'Classe '+classe+' liberada na atividade','dados':dados})
+
+    def _lote(self,method,rest,q,body):
+        """O clone do LOTE na leitura do operador (o contexto, SAP 3.68.0): só leitura."""
+        estado=self.estado; key=(method,rest[0])
+        if method!='GET':
+            estado.escritas_no_lote.append({'method':method,'rest':list(rest),'body':copy.deepcopy(body)})
+            return self._send(403,{'error':'O operador lê o clone do lote e não grava nele.'})
+        revisao={'model_rev':estado.rev_lote,'model_label':estado.rotulos.get(estado.rev_lote),
+                 'model_digest':str(estado.rev_lote)*64,'parent_model_rev':estado.rev_base,'model_behind':False}
+        if key==('GET','datasets'):
+            return self._send(200,{'datasets':list(copy.deepcopy(estado.lote_specs).values())})
+        if key==('GET','model'):
+            extra={'model_rev':revisao['model_rev'],'label':revisao['model_label'],'behind':False}
+            if q.get('known')==estado.digest_modelo:
+                return self._send(200,dict({'model':{'digest':estado.digest_modelo,'unchanged':True},'required':{}},**extra))
+            return self._send(200,dict({'model':estado.model(),'required':{}},**extra))
+        if key==('GET','status'):
+            return self._send(200,dict({'repo_id':estado.lote,'generation':estado.lote_generation,'parent_id':None,'closed':None},
+                                       **revisao))
+        if key==('GET','saves'):
+            return self._send(200,{'undo':None,'undoable':None,'generation':estado.lote_generation})
+        dataset=q.get('dataset')
+        if key in (('GET','extent'),('GET','features')):
+            if dataset not in estado.lote_features:
+                return self._send(404,{'error':'Classe '+str(dataset)+' ausente no repositório.','code':'class_not_found'})
+            rows=sorted(estado.lote_features[dataset].values(),key=lambda f:f['id'])
+            if key==('GET','extent'):
+                boxes=[_bounds(f['geometry']) for f in rows if f.get('geometry')]
+                extent=[min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes)] if boxes else None
+                return self._send(200,{'generation':estado.lote_generation,'count':len(rows),'extent':extent})
+            if q.get('ids'):
+                wanted=set(json.loads(q['ids'])); rows=[f for f in rows if f['id'] in wanted]
+            if q.get('bbox'):
+                x0,y0,x1,y1=[float(v) for v in q['bbox'].split(',')]
+                rows=[f for f in rows if f.get('geometry') and not (lambda b:b[2]<x0 or b[0]>x1 or b[3]<y0 or b[1]>y1)(_bounds(f['geometry']))]
+            after=q.get('after') or ''
+            rows=[f for f in rows if f['id']>after]
+            limit=int(q.get('limit') or 500)
+            nxt=rows[limit-1]['id'] if len(rows)>limit else None
+            rows=rows[:limit]
+            if q.get('format')=='dsgp1':
+                return self._send(200,encode_page(estado.lote_specs[dataset],rows,estado.lote_generation,nxt),MEDIA_TYPE)
+            return self._send(200,{'generation':estado.lote_generation,'next':nxt,'items':[{'feature':f} for f in rows]})
+        return self._send(404,{'error':'Rota ausente no clone do lote do servidor falso: '+method+' '+'/'.join(rest)})
+
     def _service(self,method,path,q,body):
         estado=self.estado
         if path=='/info':
@@ -1208,6 +1319,8 @@ class Handler(BaseHTTPRequestHandler):
         repo=parts[1]; rest=parts[2:]
         if repo not in (estado.atividade,estado.lote):
             return self._send(403,{'error':'Repositório fora do alcance do operador.'})
+        if repo==estado.lote and estado.contexto is not None and rest[0]!='sessions':
+            return self._lote(method,rest,q,body)
         if repo==estado.lote and rest[0]!='sessions':
             return self._send(403,{'error':'O operador só lê sessões no repositório pai.'})
         key=(method,rest[0])

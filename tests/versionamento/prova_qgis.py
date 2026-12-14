@@ -112,6 +112,13 @@ Cenários:
   subfase trava no Atualizar, a com edição não salva espera o operador, a posta de
   volta se libera, o projeto reaberto e o Finalizar) e `escrita_perdida_conflito` (o
   `permissoes` no 409 do Atualizar e do Finalizar).
+- Os três modos de produção (4.15.0, SAP 3.68.0), em `prova_modos.py` (o mesmo comando,
+  com o nome do cenário): `contexto` (as classes do clone do lote somente leitura, no grupo
+  "Contexto (somente leitura)", com o snapping, e a classe editável sem a área de edição no
+  contexto), `liberar_camada` (a exceção de escopo: a classe liberada abre editável do clone
+  da atividade, e o contexto dela perde a área de edição; relida numa sessão nova) e
+  `liberar_recusa` (a justificativa curta, a recusa do SAP, o SAP sem a rota e a atividade só
+  para ver).
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
@@ -285,6 +292,12 @@ def main():
     import prova_pendencias
     import prova_andamento
     import prova_evolucao
+    import prova_modos
+    if SCENARIO in prova_modos.SCENARIOS:
+        # O contexto e a exceção de escopo (os três modos de produção, 4.15.0): prova_modos.py.
+        prova_modos.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,
+                                                qgisApi=qgisApi,servidor_falso=servidor_falso,url=url))
+        return
     if SCENARIO in prova_evolucao.SCENARIOS:
         # A recarga dos campos (fase 2 da evolução do modelo): prova_evolucao.py.
         prova_evolucao.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,

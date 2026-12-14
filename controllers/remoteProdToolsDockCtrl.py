@@ -10,6 +10,7 @@ from qgis.PyQt import sip
 from SAP_Operador.modules.versionamento import camadas
 from SAP_Operador.modules.versionamento.regras import aplicarRegrasDeFormatacao
 from SAP_Operador.modules.sap.api.sapHttp import avisoDoVersionamento
+from SAP_Operador.modules.qgis import contextoVersionado
 
 # Código do SAP para "sem atividades disponíveis para iniciar" (D8).
 FILA_VAZIA = 'fila_vazia'
@@ -437,6 +438,237 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             )
         return loadedLayerIds
 
+    # O contexto e a exceção de escopo (4.15.0, SAP 3.68.0) ----------------------------
+
+    def getVersioningContext(self):
+        """O `versionamento.contexto` do pacote, lido (`contextoVersionado.normalizarContexto`),
+        ou None: atividade não versionada, SAP anterior à 3.68.0 ou sem o clone do lote."""
+        if not self.isVersionedActivity():
+            return None
+        return contextoVersionado.normalizarContexto((self.sapActivity.getVersioning() or {}).get('contexto'))
+
+    def isOwnActivity(self):
+        """A atividade do próprio operador, pelo login deste plugin: nem só para ver, nem aberta
+        por outro plugin (os gestos que chamam o SAP pelo login deste plugin só valem nela)."""
+        return (not self.isReadOnly() and not self.externalSession and
+                self.sap.getActivityDataModel() is self.sapActivity)
+
+    def canReleaseLayer(self):
+        """"Liberar camada" aparece: atividade versionada com contexto, do próprio operador.
+        Em campo o painel é o do modo local, que não tem a ação."""
+        return bool(self.sapActivity) and self.isOwnActivity() and self.getVersioningContext() is not None
+
+    def releasedClasses(self, reread=False):
+        """As classes liberadas por exceção de escopo nesta atividade ({schema, nome, dataset}):
+        as do pacote (`versionamento.excecoes`), as que o SAP lista (`GET .../excecao_escopo`,
+        lida uma vez por atividade, relida com `reread`) e as liberadas nesta sessão do QGIS."""
+        atividade = self.sapActivity.getId() if self.sapActivity else None
+        guardadas = getattr(self, 'scopeExceptions', None)
+        if guardadas is None or guardadas.get('atividade') != atividade:
+            guardadas = {'atividade': atividade, 'classes': [], 'lidas': False}
+
+        def somar(entradas):
+            for entrada in entradas:
+                if not any(contextoVersionado.mesmaClasse(entrada, c) for c in guardadas['classes']):
+                    guardadas['classes'].append(entrada)
+        if self.sapActivity:
+            somar(contextoVersionado.classesDasExcecoes((self.sapActivity.getVersioning() or {}).get('excecoes')))
+        if (reread or not guardadas['lidas']) and self.isOwnActivity():
+            resposta = self.sap.getScopeExceptions()
+            if resposta is not None:
+                somar(contextoVersionado.classesDasExcecoes(resposta))
+                guardadas['lidas'] = True
+        self.scopeExceptions = guardadas
+        return list(guardadas['classes'])
+
+    def _rememberReleased(self, entradas):
+        self.releasedClasses()
+        for entrada in entradas or []:
+            if not any(contextoVersionado.mesmaClasse(entrada, c) for c in self.scopeExceptions['classes']):
+                self.scopeExceptions['classes'].append(entrada)
+
+    def _contextGroup(self):
+        """O grupo "Contexto (somente leitura)" logo abaixo do grupo das camadas da atividade."""
+        root = core.QgsProject.instance().layerTreeRoot()
+        group = root.findGroup(contextoVersionado.GRUPO)
+        if group is not None:
+            return group
+        activity = root.findGroup(self.sapActivity.getLayersGroupName())
+        index = 0
+        for position, node in enumerate(root.children()):
+            if activity is not None and node == activity:
+                index = position + 1
+                break
+        return root.insertGroup(index, contextoVersionado.GRUPO)
+
+    def loadContextLayers(self):
+        """Carrega o contexto da atividade (`versionamento.contexto`): as classes do clone do
+        LOTE, somente leitura pelo endereço, no grupo "Contexto (somente leitura)", com o
+        snapping ligado a elas; a camada de contexto de classe editável (e da liberada por
+        exceção) esconde as feições da área de edição, que estão na camada editável. Também
+        reabre, editável, a camada das classes já liberadas que não está no projeto. Devolve os
+        ids das camadas de contexto abertas agora; [] sem contexto."""
+        contexto = self.getVersioningContext()
+        if contexto is None:
+            return []
+        serviceBase = self.getVersioningServiceBase()
+        liberadas = self.releasedClasses() if self.isOwnActivity() else []
+        geometria, crs = contextoVersionado.geometriaDaArea(
+            contexto.get('area_edicao'), self.sapActivity.getWorkUnitGeometry())
+        relato = contextoVersionado.abrirContexto(serviceBase, contexto, contexto['editaveis'] + liberadas, geometria, crs)
+        if relato['abertas']:
+            self._contextGroup()
+            self.qgis.groupLayers(relato['abertas'], contextoVersionado.GRUPO)
+            defaultStyle = self.getActivityStyles()[0] if self.getActivityStyles() else None
+            if defaultStyle:
+                self.qgis.loadMapLayerStyles(relato['abertas'], self.sapActivity.getLayerStyles(), defaultStyle)
+        for entrada in liberadas:
+            self._openReleasedLayer(entrada, serviceBase)
+        versioning = self.sapActivity.getVersioning() or {}
+        from SAP_Operador.modules.versionamento import painel
+        atividade = painel.repo_layers(serviceBase, versioning.get('repo_id'))
+        relato['snapping'] = contextoVersionado.ligarSnapping(
+            contextoVersionado.camadasDoContexto(contexto['repo_id']), atividade)
+        self.contextReport = relato
+        avisos = []
+        if relato['faltaram']:
+            avisos.append('Camadas do contexto não carregadas: {0}.'.format(
+                '; '.join('{0} ({1})'.format(nome, motivo) for nome, motivo in relato['faltaram'])))
+        if relato['sem_filtro']:
+            avisos.append('O filtro da área de edição não se aplicou a {0}: dentro da unidade de trabalho a '
+                          'feição aparece também no contexto.'.format(', '.join(relato['sem_filtro'])))
+        if avisos:
+            self.showWarningMessageBox(self.productionTools, 'Contexto', ' '.join(avisos))
+        return relato['abertas']
+
+    def _openReleasedLayer(self, entrada, serviceBase=None):
+        """Abre, editável, a camada da classe liberada por exceção, do clone da ATIVIDADE (ela
+        chegou pelo `clone_extend`). Não abre de novo quando a camada dessa classe já está no
+        projeto. Devolve (camada ou None, motivo quando não abriu)."""
+        serviceBase = serviceBase or self.getVersioningServiceBase()
+        versioning = dict(self.sapActivity.getVersioning() or {})
+        from SAP_Operador.modules.versionamento import painel
+        for layer in painel.repo_layers(serviceBase, versioning.get('repo_id')):
+            if contextoVersionado.mesmaClasse(painel.layer_dataset(layer), entrada) or \
+                    contextoVersionado.mesmaClasse(camadas.tabelaDaCamada(layer)[1], entrada):
+                return layer, None
+        # O dataset da classe no clone da atividade: o do pacote, quando o pacote relido já a
+        # traz, ou o do clone do lote (o `clone_extend` copia a classe com o mesmo nome).
+        datasets = list(versioning.get('datasets') or [])
+        doPacote = next((contextoVersionado.entradaDeClasse(d) for d in datasets
+                         if contextoVersionado.mesmaClasse(d, entrada)), None)
+        dataset = (doPacote or entrada)['dataset']
+        versioning['datasets'] = [{'schema': entrada['schema'], 'nome': entrada['nome'], 'dataset': dataset}] + datasets
+        ids, missing = camadas.abrirCamadas(serviceBase, versioning, [{'schema': entrada['schema'], 'nome': entrada['nome']}])
+        if not ids:
+            return None, '; '.join(motivo for _nome, motivo in missing) or 'a camada não abriu'
+        layer = core.QgsProject.instance().mapLayer(ids[0])
+        layer.setCustomProperty(contextoVersionado.PROPRIEDADE_EXCECAO, entrada['dataset'])
+        self.qgis.groupLayers(ids, self.sapActivity.getLayersGroupName())
+        defaultStyle = self.getActivityStyles()[0] if self.getActivityStyles() else None
+        if defaultStyle:
+            self.qgis.loadMapLayerStyles(ids, self.sapActivity.getLayerStyles(), defaultStyle)
+        self.qgis.setPrimaryKeyReadOnly(ids, True)
+        self.qgis.setHiddenColumns(ids, self.sapActivity.getHiddenColumns())
+        # O verificador da moldura acompanha a camada liberada como as da atividade: a feição
+        # adquirida fora da unidade de trabalho sai (a margem é só leitura).
+        validate = getattr(self, 'validateUserOperations', None)
+        if validate is not None:
+            traced = list(validate.getTraceableLayerIds() or [])
+            if layer.id() not in traced:
+                validate.setTraceableLayerIds(traced + [layer.id()])
+                validate.updateTrackList()
+        return layer, None
+
+    def showReleaseLayerDialog(self):
+        """"Liberar camada": o diálogo com as classes do contexto que a atividade não edita."""
+        if self.refuseReadOnly('Liberar camada'):
+            return None
+        if not self.canReleaseLayer():
+            self.showInfoMessageBox(self.productionTools, 'Aviso',
+                                    'Liberar camada: esta atividade não traz o contexto do lote (o SAP 3.68.0 o manda), '
+                                    'ou não é a sua atividade em execução.')
+            return None
+        classes = contextoVersionado.classesLiberaveis(self.getVersioningContext(), self.releasedClasses())
+        if not classes:
+            self.showInfoMessageBox(self.productionTools, 'Aviso',
+                                    'Liberar camada: todas as classes do contexto já são editáveis nesta atividade.')
+            return None
+        from SAP_Operador.modules.sap.widgets.releaseLayerDialog import ReleaseLayerDialog
+        dialog = getattr(self, 'releaseLayerDialog', None)
+        if dialog is not None:
+            try:
+                dialog.close()
+            except RuntimeError:
+                pass
+        self.releaseLayerDialog = ReleaseLayerDialog(
+            classes, self.releaseLayer, contextoVersionado.JUSTIFICATIVA_MINIMA, self.productionTools)
+        self.releaseLayerDialog.show()
+        return self.releaseLayerDialog
+
+    def releaseLayer(self, entrada, justificativa):
+        """Libera a classe do contexto nesta atividade (exceção de escopo): o SAP grava a
+        exceção e amplia o clone da atividade com a classe; a camada dela abre editável, do
+        clone da atividade, e a de contexto da mesma classe passa a esconder a área de edição.
+        Devolve {'liberada', 'erro', 'aviso', 'mensagem'} e mostra a mensagem."""
+        if self.refuseReadOnly('Liberar camada'):
+            return {'liberada': False, 'erro': False, 'aviso': True,
+                    'mensagem': 'Liberar camada: a atividade está aberta só para ver.'}
+        entrada = contextoVersionado.entradaDeClasse(entrada)
+        justificativa = str(justificativa or '').strip()
+        if not self.canReleaseLayer() or entrada is None:
+            answer = {'liberada': False, 'erro': True, 'aviso': False,
+                      'mensagem': 'Liberar camada: esta atividade não traz o contexto do lote, ou a classe não se leu.'}
+        elif len(justificativa) < contextoVersionado.JUSTIFICATIVA_MINIMA:
+            # A mesma régua do SAP: nada vai ao servidor com a justificativa curta.
+            answer = {'liberada': False, 'erro': True, 'aviso': False,
+                      'mensagem': 'Escreva a justificativa da liberação, com pelo menos {0} caracteres. Nada foi '
+                                  'liberado.'.format(contextoVersionado.JUSTIFICATIVA_MINIMA)}
+        else:
+            answer = self.sap.releaseScopeException(entrada['dataset'], justificativa)
+        if not answer.get('liberada'):
+            show = self.showWarningMessageBox if answer.get('aviso') else self.showErrorMessageBox
+            show(self.productionTools, 'Liberar camada', answer.get('mensagem') or 'A camada não foi liberada.')
+            return answer
+        dados = answer.get('dados') or {}
+        self._rememberReleased([entrada] + contextoVersionado.classesDasExcecoes(dados))
+        # O pacote relido traz o que o SAP passou a dizer da classe (estilo, menu), e o
+        # `permissoes` da resposta, no formato do Atualizar, trava ou libera as camadas abertas.
+        self.sap.refreshActivityPackage()
+        escrita = self.sap.applyWriteLoss(dados, 'atualizar')
+        serviceBase = self.getVersioningServiceBase()
+        layer, motivo = self._openReleasedLayer(entrada, serviceBase)
+        contexto = self.getVersioningContext()
+        filtrada = None
+        if contexto is not None:
+            camada = contextoVersionado.camadaDoContexto(entrada, contexto['repo_id'])
+            if camada is not None:
+                geometria, crs = contextoVersionado.geometriaDaArea(
+                    contexto.get('area_edicao'), self.sapActivity.getWorkUnitGeometry())
+                filtrada = contextoVersionado.aplicarFiltroDaArea(camada, geometria, crs)
+        partes = ['A classe {0} foi liberada nesta atividade.'.format(entrada['nome'])]
+        if layer is not None:
+            partes.append('A camada {0}, do clone da atividade, abriu editável no grupo da atividade; fora da unidade '
+                          'de trabalho a classe segue no contexto, somente leitura.'.format(layer.name()))
+        else:
+            partes.append('A camada dela não abriu do clone da atividade ({0}): clique em "Atualizar com o lote", '
+                          'que entrega a classe ao clone, e carregue as camadas de novo.'.format(motivo))
+        if dados.get('aviso'):
+            # O SAP diz quando a classe ainda não chegou ao clone (`recebida` falso).
+            partes.append(str(dados['aviso']))
+        if filtrada is False:
+            partes.append('O filtro da área de edição não se aplicou à camada de contexto dela: dentro da unidade '
+                          'de trabalho a feição aparece nas duas.')
+        partes.append('A edição desta classe vai à reconfirmação: a conclusão não a atesta, e cada feição que você '
+                      'editar nela entra na fila de reconfirmação, marcada "editada fora do escopo".')
+        if escrita.get('texto'):
+            partes.append(escrita['texto'])
+        answer = dict(answer, mensagem=' '.join(partes), camada=layer)
+        if getattr(self, 'acquisitionMenu', None):
+            self.loadMenu()
+        self.showInfoMessageBox(self.productionTools, 'Camada liberada', answer['mensagem'])
+        return answer
+
     def _loadAndConfigureLayers(self, layerNames):
         # Só a base versionada (4.4.0): o pacote de outro tipo já é recusado ao
         # abrir a atividade, e aqui de novo, sem carregar nada.
@@ -555,6 +787,11 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         else:
             self.startMicrocontrole(loadedLayerIds)
             self.loadReviewTool()
+
+        # 4.15.0 (SAP 3.68.0): o contexto, somente leitura, do clone do lote, e as camadas das
+        # classes liberadas por exceção de escopo (depois do verificador da moldura, que passa
+        # a acompanhar também a camada liberada).
+        self.loadContextLayers()
 
         loadThemes = self.processingFactoryDsgTools.createProcessing('LoadThemes', self)
         for theme in self.sapActivity.getThemes():

@@ -419,6 +419,23 @@ class SapHttp(ISapApi):
             raise ValueError('Formato de exportação: geojson ou csv.')
         return self.httpGet(self._versioningUrl([level, levelId, 'exportar_conflitos'], formato=formato)).text
 
+    # Exceção de escopo (4.15.0, SAP 3.68.0): o operador libera sozinho, com
+    # justificativa, uma classe fora da subfase na atividade aberta. O SAP grava a
+    # exceção, amplia o clone da atividade com a classe (`clone_extend`, com a
+    # permissão inteira) e responde no formato do Atualizar (`ampliacao`,
+    # `permissoes`) com a lista `excecoes`.
+
+    def postScopeException(self, activityId, classe, justificativa):
+        """Libera `classe` (`schema.nome`) na atividade, com a justificativa: o `dados` da resposta."""
+        return self._data(self.httpPostJson(
+            self._versioningUrl(['atividade', activityId, 'excecao_escopo']),
+            {'classe': classe, 'justificativa': justificativa}
+        ))
+
+    def getScopeExceptions(self, activityId):
+        """As exceções de escopo da atividade (o `dados` da resposta)."""
+        return self._data(self.httpGet(self._versioningUrl(['atividade', activityId, 'excecao_escopo'])))
+
     def getEditionJson(self, versaoUuid):
         # No SAP 3.0 o parâmetro da rota é o uuid da VERSÃO (acervo.versao.uuid_versao):
         # o que se publica é a edição, e não a folha.

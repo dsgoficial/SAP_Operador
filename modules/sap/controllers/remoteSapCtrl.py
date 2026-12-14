@@ -763,6 +763,44 @@ class RemoteSapCtrl(SapCtrl):
             QgsMessageLog.logMessage('Classes do clone não lidas ({0}).'.format(error), 'SAP Versionamento', Qgis.MessageLevel.Warning)
             return None
 
+    def getVersioningContext(self):
+        """O `versionamento.contexto` do pacote da atividade aberta (4.15.0, SAP 3.68.0): o
+        clone do LOTE, que o operador vê somente leitura. None sem contexto."""
+        versioning = self.activityDataModel.getVersioning() or {}
+        contexto = versioning.get('contexto')
+        return contexto if isinstance(contexto, dict) and contexto.get('repo_id') else None
+
+    def getScopeExceptions(self):
+        """As exceções de escopo da atividade aberta (`GET .../excecao_escopo`), ou None quando
+        a rota não responde (SAP anterior à 3.68.0, ou fora do ar): quem chama segue sem elas."""
+        try:
+            return self.sapApi.getScopeExceptions(self.activityDataModel.getId())
+        except Exception as error:
+            from qgis.core import QgsMessageLog, Qgis
+            QgsMessageLog.logMessage('Exceções de escopo da atividade não lidas ({0}).'.format(error),
+                                     'SAP Versionamento', Qgis.MessageLevel.Info)
+            return None
+
+    def releaseScopeException(self, classe, justificativa):
+        """"Liberar camada": a exceção de escopo da classe na atividade aberta, com a
+        justificativa (`POST /api/versionamento/atividade/:id/excecao_escopo`). Devolve
+        {'liberada', 'erro', 'aviso', 'mensagem', 'dados'}; a recusa do SAP (a atividade em
+        campo, só para ver, a classe já liberada, a justificativa curta) vem com a frase dele."""
+        try:
+            dados = self.sapApi.postScopeException(self.activityDataModel.getId(), classe, justificativa)
+        except SapHttpError as error:
+            mensagem = 'A camada não foi liberada: {0}'.format(error)
+            if error.status == 404:
+                # A rota ausente (SAP anterior) responde 404 como a atividade não encontrada.
+                mensagem += ' A liberação de camada pede o SAP 3.68.0 ou posterior.'
+            return {'liberada': False, 'erro': error.status not in (409,), 'aviso': error.status == 409,
+                    'mensagem': mensagem, 'dados': self.refusalData(error)}
+        except Exception as error:
+            return {'liberada': False, 'erro': True, 'aviso': False,
+                    'mensagem': 'A camada não foi liberada: {0}'.format(error), 'dados': {}}
+        return {'liberada': True, 'erro': False, 'aviso': False, 'mensagem': '',
+                'dados': dados if isinstance(dados, dict) else {}}
+
     @staticmethod
     def _settled(answer, onSettled):
         if callable(onSettled):

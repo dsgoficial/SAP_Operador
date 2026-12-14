@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 4.15.0
+
+Requer o SAP 3.68.0 (os três modos de produção: linha de produção, empreitada e correção pontual; o clone do lote passa a levar todas as classes da base, com a margem, e o pacote da atividade traz o contexto). Contra o SAP 3.67.0, o pacote não traz `versionamento.contexto`, nenhum contexto carrega, "Liberar camada" não aparece, e o plugin segue como na 4.14.0.
+
+Novas funcionalidades:
+- Contexto: ao carregar as camadas da atividade, as classes do clone do LOTE (todas as da base, na área das unidades de trabalho do lote e na margem) abrem no grupo "Contexto (somente leitura)", com o nome seguido de "(contexto)", somente leitura pelo endereço (nada se grava nelas, e o SAP também recusa a escrita no clone do lote) e com o snapping ligado a elas e às camadas da atividade. A classe que a atividade edita aparece nas duas: dentro da unidade de trabalho, a camada editável; fora dela, o contexto, que esconde as feições que tocam a área de edição pelo filtro da camada (vai no projeto salvo). O contexto acompanha o lote: quando o lote muda, as camadas de contexto se releem sozinhas.
+- Liberar camada (exceção de escopo): no painel da atividade, a ação lista as classes do contexto que a subfase não edita, pede a justificativa (pelo menos 10 caracteres) e libera a classe nesta atividade. O SAP grava a exceção e amplia o clone da atividade com a classe; a camada dela abre editável, do clone da atividade, no grupo da atividade, com o verificador da moldura, e o contexto da mesma classe passa a esconder a área de edição. A mensagem diz que a edição dessa classe vai à reconfirmação: a conclusão não a atesta, e cada feição editada nela entra na fila de reconfirmação marcada "editada fora do escopo". A recusa do SAP (a atividade em campo, a classe já liberada) aparece com a frase dele, e nada muda. Ao abrir a atividade de novo, as classes liberadas se releem do SAP e a camada delas volta editável.
+- "Liberar camada" não aparece na atividade aberta só para ver nem em campo, e recusa sem pedido ao SAP.
+
 ## 4.14.0
 
 Requer o SAP 3.67.0 (a linha de produção se edita com o lote rodando: o gerente põe e tira camada da subfase, e o Atualizar e o Finalizar regravam a permissão do clone da atividade com a da etapa, pela tarefa `clone_permissions_replace` do motor). Contra o SAP 3.66.0, a resposta não traz `permissoes`, e o plugin segue como na 4.13.0. A resposta traz também o estado (`somente_leitura_atual`), e o plugin trava a camada a cada Atualizar, mesmo quando o pedido que mudou a permissão se perdeu no 409 do pull longo; o aviso do SAP sozinho (a recusa do motor) aparece.
