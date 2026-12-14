@@ -118,7 +118,8 @@ Cenários:
   contexto), `liberar_camada` (a exceção de escopo: a classe liberada abre editável do clone
   da atividade, e o contexto dela perde a área de edição; relida numa sessão nova) e
   `liberar_recusa` (a justificativa curta, a recusa do SAP, o SAP sem a rota e a atividade só
-  para ver).
+  para ver) e `liberar_adiada` (a exceção gravada com a entrega ao clone para depois: o 409
+  `operacao_em_andamento` e o erro com `dados.excecao`, e a camada que abre no Atualizar).
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.

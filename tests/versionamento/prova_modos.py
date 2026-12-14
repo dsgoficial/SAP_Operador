@@ -40,13 +40,25 @@ dentro da UT e uma na margem, cada).
   degradações `justificativa` (a régua dos 10 caracteres fora do plugin), `guarda` (a ação
   segue na atividade só para ver) e `recusa` (o plugin trata a recusa como liberação).
 
+- `liberar_adiada`: o SAP grava a exceção e a entrega da classe ao clone fica para depois. (1) O
+  409 `operacao_em_andamento` (a ampliação passou do teto e segue no serviço): a mensagem diz
+  que a liberação foi registrada e que a camada abre no próximo "Atualizar com o lote", nunca
+  "não foi liberada"; o diálogo fecha, o seguinte não oferece mais a classe, e nenhuma camada
+  editável dela abre ainda; o "Atualizar com o lote" do painel do versionamento entrega a
+  classe ao clone e abre a camada EDITÁVEL (só a feição da UT), com o contexto dela filtrado.
+  (2) O erro com `dados.excecao` (a ampliação falhou depois do INSERT), pelo controlador: a
+  mesma mensagem, e o Atualizar da prévia do finalizar (`settleUpdate`) abre a camada. Reprova
+  o HEAD (4.15.0 antes do conserto: "A camada não foi liberada" e a classe some do diálogo sem
+  abrir) e as degradações `adiada` (o plugin trata a exceção registrada como recusa) e
+  `pendente` (o Atualizar não abre a camada da classe liberada).
+
 Controle negativo pela variável `SAP_PROVA_DEGRADAR`, uma por vez: cada uma tem de reprovar.
 """
 import copy
 import os
 from types import SimpleNamespace
 
-SCENARIOS=('contexto','liberar_camada','liberar_recusa')
+SCENARIOS=('contexto','liberar_camada','liberar_recusa','liberar_adiada')
 
 COBTER='cobter_massa_dagua_a'
 LOTE_COBTER='edgv.'+COBTER
@@ -107,6 +119,10 @@ def degradar(nome):
     elif nome=='recusa':
         RemoteSapCtrl.releaseScopeException=lambda self,classe,justificativa:{'liberada':True,'erro':False,'aviso':False,
                                                                              'mensagem':'','dados':{}}
+    elif nome=='adiada':
+        RemoteSapCtrl.scopeExceptionRecorded=staticmethod(lambda error,dados=None:False)
+    elif nome=='pendente':
+        RemoteProdToolsDockCtrl.openPendingReleased=lambda self,answer:answer
     elif nome:
         raise SystemExit('degradação desconhecida: '+nome)
 
@@ -379,3 +395,85 @@ def liberar_recusa(c):
     finally:
         ctrl.externalSession=None
     c.check('nenhuma exceção gravada no SAP',not e.excecoes,e.excecoes)
+
+
+def liberar_adiada(c):
+    from qgis.PyQt import QtWidgets
+    from SAP_Operador.modules.qgis import contextoVersionado
+    degradar(os.environ.get('SAP_PROVA_DEGRADAR',''))
+    e=c.estado; ctrl=c.ctrl
+    _preparar(c)
+    _abrir(c)
+
+    # 1. O 409 `operacao_em_andamento`: a exceção gravada, a ampliação seguindo no serviço.
+    e.excecao_adiada=(409,'operacao_em_andamento',
+                      'A ampliação do clone da atividade passou de 25 s e segue no serviço de versionamento.',False)
+    dialogo=ctrl.showReleaseLayerDialog()
+    if dialogo is None:
+        return c.check('o diálogo "Liberar camada" abre',False,c.log['mensagens'][-2:])
+    antes=len(c.log['mensagens'])
+    dialogo.selectClass(VIA); dialogo.reasonTe.setPlainText(JUSTIFICATIVA); dialogo.okBtn.click()
+    e.excecao_adiada=None
+    avisos=_mensagens(c,antes,'warning','Liberar camada')
+    textos=[m['texto'] for m in c.log['mensagens'][antes:]]
+    c.check('409 em andamento: um pedido, e o SAP gravou a exceção',
+            len(_pedidos(c,'/excecao_escopo','POST'))==1 and [x['classe'] for x in e.excecoes]==[LOTE_VIA],
+            (len(_pedidos(c,'/excecao_escopo','POST')),e.excecoes))
+    c.check('409 em andamento: a mensagem diz que a liberação foi registrada e que a camada abre no próximo '
+            '"Atualizar com o lote", nunca "não foi liberada"',
+            len(avisos)==1 and 'foi registrada' in avisos[0]['texto'] and '"Atualizar com o lote"' in avisos[0]['texto'] and
+            not any('não foi liberada' in t for t in textos) and not _mensagens(c,antes,'critical'),textos)
+    c.check('409 em andamento: o diálogo fecha, e a camada editável ainda não abre (a classe não chegou ao clone)',
+            dialogo.result()==QtWidgets.QDialog.DialogCode.Accepted and not dialogo.isVisible() and _liberada(c,VIA) is None,
+            (dialogo.result(),dialogo.isVisible(),_liberada(c,VIA) is not None))
+    segundo=ctrl.showReleaseLayerDialog()
+    restantes=[segundo.classCb.itemText(i) for i in range(segundo.classCb.count())] if segundo is not None else None
+    if segundo is not None: segundo.close()
+    pendentes=[x['nome'] for x in ctrl.pendingReleased()]
+    c.check('409 em andamento: a classe fica liberada (o diálogo seguinte não a oferece) e espera o Atualizar',
+            restantes==[PONTO] and pendentes==[VIA],(restantes,pendentes))
+
+    # O "Atualizar com o lote" do painel do versionamento entrega a classe e abre a camada.
+    ctrl.qgis.getMainWindow=lambda:None
+    panel=ctrl.showVersioningPanel()
+    atualizacoes=len(e.atualizacoes)
+    resposta=panel.guard(lambda:panel.update_from_parent()) or {}
+    liberada=_liberada(c,VIA)
+    c.check('o Atualizar do painel abre a camada da classe liberada, editável, do clone da atividade, só com a feição da UT',
+            len(e.atualizacoes)==atualizacoes+1 and resposta.get('atualizado') and liberada is not None and
+            not contextoVersionado.ehSomenteLeitura(liberada) and not liberada.readOnly() and liberada.startEditing() and
+            _ids(liberada)=={V_DENTRO},
+            (len(e.atualizacoes)-atualizacoes,resposta.get('mensagem'),
+             None if liberada is None else (liberada.source()[:200],liberada.readOnly(),_ids(liberada))))
+    if liberada is not None and liberada.isEditable(): liberada.rollBack()
+    ctxVia=_contexto(c,VIA)
+    c.check('depois do Atualizar, o contexto da classe liberada mostra só a margem, e a frase diz que a camada abriu',
+            ctxVia is not None and _ids(ctxVia)=={V_MARGEM} and 'abriu editável' in (resposta.get('mensagem') or '') and
+            'abriu editável' in panel.notice.text() and not ctrl.pendingReleased(),
+            (None if ctxVia is None else _ids(ctxVia),resposta.get('mensagem'),panel.notice.text()))
+    panel.close()
+
+    # 2. O erro com `dados.excecao`: a ampliação falhou depois do INSERT.
+    ponto=contextoVersionado.entradaDeClasse(LOTE_PONTO)
+    e.excecao_adiada=(500,None,'A exceção de escopo da classe '+LOTE_PONTO+' ficou registrada, mas o clone da atividade não '
+                      'a recebeu: o serviço não respondeu. Clique em Atualizar com o lote, ou repita a liberação, para '
+                      'entregá-la.',True)
+    antes=len(c.log['mensagens'])
+    resposta=ctrl.releaseLayer(ponto,JUSTIFICATIVA)
+    e.excecao_adiada=None
+    textos=[m['texto'] for m in c.log['mensagens'][antes:]]
+    c.check('erro com dados.excecao: registrada, a mensagem diz o próximo "Atualizar com o lote", sem "não foi liberada"',
+            resposta.get('registrada') and not resposta.get('liberada') and
+            len(_mensagens(c,antes,'warning','Liberar camada'))==1 and
+            any('foi registrada' in t and '"Atualizar com o lote"' in t for t in textos) and
+            not any('não foi liberada' in t for t in textos) and _liberada(c,PONTO) is None and
+            [x['nome'] for x in ctrl.pendingReleased()]==[PONTO],(resposta,textos))
+    resposta=ctrl.settleUpdate(ctrl.sap.updateVersionedActivity(None,onSettled=ctrl.settleUpdate)) or {}
+    camada=_liberada(c,PONTO)
+    c.check('erro com dados.excecao: o Atualizar da prévia abre a camada editável, só com a feição da UT',
+            resposta.get('atualizado') and camada is not None and not camada.readOnly() and camada.startEditing() and
+            _ids(camada)=={P_DENTRO} and not ctrl.pendingReleased(),
+            (resposta.get('mensagem'),None if camada is None else (camada.readOnly(),_ids(camada))))
+    if camada is not None and camada.isEditable(): camada.rollBack()
+    c.check('nenhuma escrita no clone do lote',not _escritas_no_lote(c) and not e.escritas_no_lote,len(_escritas_no_lote(c)))
+    c.log['liberar_adiada']={'mensagem_409':avisos[0]['texto'] if avisos else None,'atualizar':resposta.get('mensagem')}

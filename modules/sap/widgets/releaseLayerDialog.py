@@ -8,7 +8,8 @@ class ReleaseLayerDialog(SapDialog):
     edita e a justificativa, com pelo menos `minimo` caracteres, no molde do "Reportar
     problema". `confirmar` chama `onRelease(classe, justificativa)`, que devolve
     {'liberada', 'mensagem', ...}; liberada, o diálogo fecha e emite `released`, e a recusa
-    fica com o diálogo aberto e a frase do SAP."""
+    fica com o diálogo aberto e a frase do SAP. A liberação registrada no SAP com a entrega
+    ao clone para depois (`registrada`) também fecha o diálogo: a classe já está liberada."""
 
     released = QtCore.pyqtSignal(dict)
 
@@ -94,4 +95,6 @@ class ReleaseLayerDialog(SapDialog):
         if answer.get('liberada'):
             self.accept()
             self.released.emit(answer)
+        elif answer.get('registrada'):
+            self.accept()
         return answer

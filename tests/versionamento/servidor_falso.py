@@ -369,10 +369,14 @@ class Estado:
         # do lote e não grava nele (`escritas_no_lote`). `POST .../excecao_escopo` grava a exceção
         # em `excecoes` e amplia o clone da ATIVIDADE com a classe e as feições do lote que tocam
         # a UT (`clone_extend`); `recusar_excecao` = (status, codigo, frase) recusa;
-        # `rota_excecao` False responde 404, como o SAP anterior.
+        # `rota_excecao` False responde 404, como o SAP anterior. `excecao_adiada` = (status,
+        # codigo, frase, com_excecao) grava a exceção e NÃO amplia o clone, e responde o erro,
+        # como `excecao.registrar` quando a ampliação passa do teto (409 `operacao_em_andamento`)
+        # ou falha (o erro com `dados.excecao`, `com_excecao`); a ampliação roda no `atualizar`
+        # seguinte (`ao_atualizar`).
         self.contexto=None; self.lote_specs={}; self.lote_features={}; self.lote_generation=40
         self.escritas_no_lote=[]; self.excecoes=[]; self.excecoes_pedidas=[]; self.recusar_excecao=None
-        self.rota_excecao=True
+        self.rota_excecao=True; self.excecao_adiada=None
         self.ut_bbox=(-51.02,-30.02,-50.9,-29.95)
 
     # Campo e classe acrescentados (fase 2) ---------------------------------------------
@@ -1247,9 +1251,25 @@ class Handler(BaseHTTPRequestHandler):
         x0,y0,x1,y1=estado.ut_bbox
         dentro=[f for f in estado.lote_features[classe].values() if f.get('geometry') and
                 not (lambda b:b[2]<x0 or b[0]>x1 or b[3]<y0 or b[1]>y1)(_bounds(f['geometry']))]
-        estado.acrescentar_classe(copy.deepcopy(estado.lote_specs[classe]),dentro)
         registro={'id':len(estado.excecoes)+1,'atividade_id':101,'classe':classe,'justificativa':justificativa,
                   'usuario_uuid':str(uuid.UUID(int=1)),'data':'2026-12-14T21:00:00Z'}
+        if estado.excecao_adiada:
+            # A exceção gravada (o INSERT vem antes da ampliação) e a ampliação para o `atualizar`.
+            status,codigo,frase,com_excecao=estado.excecao_adiada
+            estado.excecoes.append(registro)
+
+            def ampliar(est,classe=classe,dentro=dentro):
+                est.acrescentar_classe(copy.deepcopy(est.lote_specs[classe]),dentro)
+                return {'ampliacao':{'atualizacao_id':None,'classes_recebidas':[classe],'ja_tinha':[],'feicoes':len(dentro),
+                                     'avisos':[],'aguardando_lote':[]}}
+            estado.ao_atualizar=ampliar
+            if com_excecao:
+                dados={'excecao':copy.deepcopy(registro)}
+            else:
+                dados={'operacao':'atualizar','etapa':'clone_extend','etapa_numero':1,'etapas_total':2,'job_id':'j-ext',
+                       'estado_da_tarefa':'running','progresso':None}
+            return self._send(status,{'version':'3.68.0','success':False,'codigo':codigo,'message':frase,'dados':dados})
+        estado.acrescentar_classe(copy.deepcopy(estado.lote_specs[classe]),dentro)
         estado.excecoes.append(registro)
         # A resposta de `excecao.registrar`: `ampliacao` e `permissoes` no formato do Atualizar.
         dados={'excecao':copy.deepcopy(registro),'excecoes':copy.deepcopy(estado.excecoes),'ja_registrada':False,'recebida':True,

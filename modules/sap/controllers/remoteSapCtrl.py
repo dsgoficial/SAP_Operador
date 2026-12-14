@@ -784,22 +784,44 @@ class RemoteSapCtrl(SapCtrl):
     def releaseScopeException(self, classe, justificativa):
         """"Liberar camada": a exceção de escopo da classe na atividade aberta, com a
         justificativa (`POST /api/versionamento/atividade/:id/excecao_escopo`). Devolve
-        {'liberada', 'erro', 'aviso', 'mensagem', 'dados'}; a recusa do SAP (a atividade em
-        campo, só para ver, a classe já liberada, a justificativa curta) vem com a frase dele."""
+        {'liberada', 'registrada', 'erro', 'aviso', 'mensagem', 'dados'}; a recusa do SAP (a
+        atividade em campo, só para ver, a classe já liberada, a justificativa curta) vem com
+        a frase dele.
+
+        `registrada` (sem `liberada`): o SAP gravou a exceção e só a entrega da classe ao clone
+        da atividade ficou para depois. É o 409 `operacao_em_andamento` (a ampliação passou do
+        teto e segue no serviço, `excecao_escopo.js`, depois do INSERT) e o erro cujo `dados`
+        traz `excecao` (a ampliação falhou). A camada abre no "Atualizar com o lote" seguinte."""
         try:
             dados = self.sapApi.postScopeException(self.activityDataModel.getId(), classe, justificativa)
-        except SapHttpError as error:
+        except Exception as error:
+            recusa = self.refusalData(error)
+            if self.scopeExceptionRecorded(error, recusa):
+                return {'liberada': False, 'registrada': True, 'erro': False, 'aviso': True, 'dados': recusa,
+                        'mensagem': ('A liberação da classe {0} foi registrada no SAP, mas a classe ainda não chegou ao '
+                                     'clone da atividade (resposta do SAP: {1}). A camada abre editável no próximo '
+                                     '"Atualizar com o lote".').format(classe, error)}
+            if not isinstance(error, SapHttpError):
+                return {'liberada': False, 'erro': True, 'aviso': False,
+                        'mensagem': 'A camada não foi liberada: {0}'.format(error), 'dados': recusa}
             mensagem = 'A camada não foi liberada: {0}'.format(error)
             if error.status == 404:
                 # A rota ausente (SAP anterior) responde 404 como a atividade não encontrada.
                 mensagem += ' A liberação de camada pede o SAP 3.68.0 ou posterior.'
             return {'liberada': False, 'erro': error.status not in (409,), 'aviso': error.status == 409,
-                    'mensagem': mensagem, 'dados': self.refusalData(error)}
-        except Exception as error:
-            return {'liberada': False, 'erro': True, 'aviso': False,
-                    'mensagem': 'A camada não foi liberada: {0}'.format(error), 'dados': {}}
+                    'mensagem': mensagem, 'dados': recusa}
         return {'liberada': True, 'erro': False, 'aviso': False, 'mensagem': '',
                 'dados': dados if isinstance(dados, dict) else {}}
+
+    @staticmethod
+    def scopeExceptionRecorded(error, dados=None):
+        """True quando a falha do `POST .../excecao_escopo` veio depois de o SAP gravar a
+        exceção: o 409 `operacao_em_andamento` (só a ampliação o lança, depois do INSERT) ou o
+        erro com `dados.excecao` (a ampliação falhou e o SAP diz a linha gravada)."""
+        if getattr(error, 'codigo', None) == andamento.IN_PROGRESS:
+            return True
+        dados = dados if isinstance(dados, dict) else RemoteSapCtrl.refusalData(error)
+        return isinstance(dados, dict) and isinstance(dados.get('excecao'), dict)
 
     @staticmethod
     def _settled(answer, onSettled):

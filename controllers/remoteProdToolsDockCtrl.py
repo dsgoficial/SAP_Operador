@@ -465,7 +465,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         atividade = self.sapActivity.getId() if self.sapActivity else None
         guardadas = getattr(self, 'scopeExceptions', None)
         if guardadas is None or guardadas.get('atividade') != atividade:
-            guardadas = {'atividade': atividade, 'classes': [], 'lidas': False}
+            guardadas = {'atividade': atividade, 'classes': [], 'lidas': False, 'pendentes': []}
 
         def somar(entradas):
             for entrada in entradas:
@@ -481,11 +481,77 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         self.scopeExceptions = guardadas
         return list(guardadas['classes'])
 
-    def _rememberReleased(self, entradas):
+    def _rememberReleased(self, entradas, pendente=False):
+        """Guarda as classes como liberadas nesta atividade. `pendente`: o SAP gravou a exceção
+        e a classe ainda não chegou ao clone; o "Atualizar com o lote" seguinte abre a camada
+        dela (`openPendingReleased`)."""
         self.releasedClasses()
+        pendentes = self.scopeExceptions.setdefault('pendentes', [])
         for entrada in entradas or []:
             if not any(contextoVersionado.mesmaClasse(entrada, c) for c in self.scopeExceptions['classes']):
                 self.scopeExceptions['classes'].append(entrada)
+            if pendente and not any(contextoVersionado.mesmaClasse(entrada, c) for c in pendentes):
+                pendentes.append(entrada)
+
+    def pendingReleased(self):
+        """As classes liberadas cuja camada ainda espera o "Atualizar com o lote"."""
+        guardadas = getattr(self, 'scopeExceptions', None)
+        atividade = self.sapActivity.getId() if self.sapActivity else None
+        if not guardadas or guardadas.get('atividade') != atividade:
+            return []
+        return list(guardadas.get('pendentes') or [])
+
+    def _releasedOpened(self, entrada):
+        guardadas = getattr(self, 'scopeExceptions', None) or {}
+        guardadas['pendentes'] = [c for c in guardadas.get('pendentes') or []
+                                  if not contextoVersionado.mesmaClasse(entrada, c)]
+
+    def _filterReleasedContext(self, entrada):
+        """A camada de contexto da classe liberada passa a esconder a área de edição. Devolve
+        o resultado do filtro (False quando não se aplicou), ou None sem camada de contexto."""
+        contexto = self.getVersioningContext()
+        if contexto is None:
+            return None
+        camada = contextoVersionado.camadaDoContexto(entrada, contexto['repo_id'])
+        if camada is None:
+            return None
+        geometria, crs = contextoVersionado.geometriaDaArea(
+            contexto.get('area_edicao'), self.sapActivity.getWorkUnitGeometry())
+        return contextoVersionado.aplicarFiltroDaArea(camada, geometria, crs)
+
+    def openPendingReleased(self, answer):
+        """Depois do "Atualizar com o lote" que atualizou: abre, editável, a camada de cada
+        classe liberada que esperava a entrega ao clone (a liberação registrada no SAP com a
+        ampliação do clone para depois), e a frase vai na mensagem da resposta. Devolve a
+        resposta."""
+        if not isinstance(answer, dict) or not answer.get('atualizado') or not self.sapActivity:
+            return answer
+        pendentes = self.pendingReleased()
+        if not pendentes:
+            return answer
+        serviceBase = self.getVersioningServiceBase()
+        abertas, faltaram = [], []
+        for entrada in pendentes:
+            try:
+                layer, motivo = self._openReleasedLayer(entrada, serviceBase)
+            except Exception as error:
+                layer, motivo = None, str(error)
+            if layer is None:
+                faltaram.append('{0} ({1})'.format(entrada['nome'], motivo))
+                continue
+            self._releasedOpened(entrada)
+            self._filterReleasedContext(entrada)
+            abertas.append(layer.name())
+        partes = []
+        if abertas:
+            partes.append('A camada liberada {0} abriu editável no grupo da atividade.'.format(', '.join(abertas)))
+        if faltaram:
+            partes.append('A camada liberada ainda não abriu: {0}. Ela abre no próximo "Atualizar com o lote".'.format(
+                '; '.join(faltaram)))
+        if abertas and getattr(self, 'acquisitionMenu', None):
+            self.loadMenu()
+        return dict(answer, mensagem='{0} {1}'.format(answer.get('mensagem') or '', ' '.join(partes)).strip(),
+                    liberadasAbertas=abertas)
 
     def _contextGroup(self):
         """O grupo "Contexto (somente leitura)" logo abaixo do grupo das camadas da atividade."""
@@ -526,7 +592,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             if defaultStyle:
                 self.qgis.loadMapLayerStyles(relato['abertas'], self.sapActivity.getLayerStyles(), defaultStyle)
         for entrada in liberadas:
-            self._openReleasedLayer(entrada, serviceBase)
+            if self._openReleasedLayer(entrada, serviceBase)[0] is not None:
+                self._releasedOpened(entrada)
         versioning = self.sapActivity.getVersioning() or {}
         from SAP_Operador.modules.versionamento import painel
         atividade = painel.repo_layers(serviceBase, versioning.get('repo_id'))
@@ -629,6 +696,13 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                                   'liberado.'.format(contextoVersionado.JUSTIFICATIVA_MINIMA)}
         else:
             answer = self.sap.releaseScopeException(entrada['dataset'], justificativa)
+        if answer.get('registrada') and not answer.get('liberada'):
+            # O SAP gravou a exceção e a entrega da classe ao clone ficou para depois (409
+            # `operacao_em_andamento`, ou a ampliação que falhou com `dados.excecao`): a classe
+            # fica liberada aqui, sai do diálogo, e a camada abre no "Atualizar com o lote".
+            self._rememberReleased([entrada], pendente=True)
+            self.showWarningMessageBox(self.productionTools, 'Liberar camada', answer.get('mensagem'))
+            return answer
         if not answer.get('liberada'):
             show = self.showWarningMessageBox if answer.get('aviso') else self.showErrorMessageBox
             show(self.productionTools, 'Liberar camada', answer.get('mensagem') or 'A camada não foi liberada.')
@@ -641,21 +715,18 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         escrita = self.sap.applyWriteLoss(dados, 'atualizar')
         serviceBase = self.getVersioningServiceBase()
         layer, motivo = self._openReleasedLayer(entrada, serviceBase)
-        contexto = self.getVersioningContext()
-        filtrada = None
-        if contexto is not None:
-            camada = contextoVersionado.camadaDoContexto(entrada, contexto['repo_id'])
-            if camada is not None:
-                geometria, crs = contextoVersionado.geometriaDaArea(
-                    contexto.get('area_edicao'), self.sapActivity.getWorkUnitGeometry())
-                filtrada = contextoVersionado.aplicarFiltroDaArea(camada, geometria, crs)
+        if layer is None:
+            self._rememberReleased([entrada], pendente=True)
+        else:
+            self._releasedOpened(entrada)
+        filtrada = self._filterReleasedContext(entrada)
         partes = ['A classe {0} foi liberada nesta atividade.'.format(entrada['nome'])]
         if layer is not None:
             partes.append('A camada {0}, do clone da atividade, abriu editável no grupo da atividade; fora da unidade '
                           'de trabalho a classe segue no contexto, somente leitura.'.format(layer.name()))
         else:
-            partes.append('A camada dela não abriu do clone da atividade ({0}): clique em "Atualizar com o lote", '
-                          'que entrega a classe ao clone, e carregue as camadas de novo.'.format(motivo))
+            partes.append('A camada dela não abriu do clone da atividade ({0}): ela abre no próximo "Atualizar com o '
+                          'lote", que entrega a classe ao clone.'.format(motivo))
         if dados.get('aviso'):
             # O SAP diz quando a classe ainda não chegou ao clone (`recebida` falso).
             partes.append(str(dados['aviso']))
@@ -1103,7 +1174,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                 self.versioningPanel, onSettled=self.settleVersioningPanel,
                 onFinish=lambda: self.showEndActivityDialog(conflictsResolved=True))) if own else None,
             somenteLeitura=self.isReadOnly(),
-            pull=(lambda: self.sap.updateVersionedActivity(self.versioningPanel, onSettled=self.settleVersioningPanel)) if own else None,
+            pull=(lambda: self.openPendingReleased(
+                self.sap.updateVersionedActivity(self.versioningPanel, onSettled=self.settleVersioningPanel))) if own else None,
             divergence=self.sap.getDivergence if own else None,
             presence=self.sap.getLotPresence if own else None,
             changed=(lambda: self.showChangedAround()[1]) if own else None,
@@ -1230,6 +1302,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         answer = answer if isinstance(answer, dict) else {}
         if answer.get('atualizado'):
             from SAP_Operador.modules.versionamento import painel, evolucao
+            # A classe liberada que esperava a entrega ao clone abre agora (4.15.0).
+            answer = self.openPendingReleased(answer)
             # 4.13.0 (fase 4): o destino das classes que a subida mexeu, para a camada
             # aberta seguir a classe renomeada ou sair do projeto.
             painel.record_answer_fates(self.getVersioningServiceBase(), self.sapActivity.getVersioning().get('repo_id'),
@@ -1282,6 +1356,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         """A resposta que o painel de conflitos entrega depois (atualizou, ou fechou com
         pendente) no painel do versionamento, quando ele ainda está aberto."""
         panel = getattr(self, 'versioningPanel', None)
+        answer = self.openPendingReleased(answer)
         try:
             if panel is not None:
                 return panel.settle(answer, None)
