@@ -758,6 +758,9 @@ def provar_fase3(E):
                                                                    'model':{'expected':'EDGV Topo 2.0','got':'EDGV Orto 3.0'}}),
         'missing_motor':E.frase_da_recusa('script_missing','x',{'changes':[],'steps_skeleton':[
             {'op':'remove_field','classes':['edgv.infra_trecho_hidroviario_l'],'field':'situacao_fisica','todo':'motivo da perda (loss.reason)'}]}),
+        # O renome de campo que o esqueleto do motor escreve sai pelo nome do passo (PASSOS).
+        'missing_renome':E.frase_da_recusa('script_missing','x',{'changes':[],'steps_skeleton':[
+            {'op':'rename_field','classes':['edgv.infra_trecho_hidroviario_l'],'field':'nome'}]}),
         'sem_detalhe':E.frase_da_recusa('script_invalid','O roteiro tem o todo do passo 0 (script_invalid)',{}),
     }
     check('fase3: script_invalid diz cada pendência todo com o passo, o alvo e o texto',
@@ -780,6 +783,9 @@ def provar_fase3(E):
           '(o roteiro vai de "0.18.0" para "0.20.0", e a passagem é de "0.19.0" para "0.20.0")' in frases['mismatch_motor'] and
           '(1 passo falta: retirada de campo em edgv.infra_trecho_hidroviario_l.situacao_fisica)' in frases['missing_motor'],
           {k:frases[k] for k in ('invalid_motor','extra_motor','mismatch_motor','missing_motor')})
+    check('fase3: o passo de renome de campo que falta no roteiro sai pelo nome, nunca pelo op cru',
+          '(1 passo falta: renome de campo em edgv.infra_trecho_hidroviario_l.nome)' in frases['missing_renome'] and
+          'rename_field' not in frases['missing_renome'],frases['missing_renome'])
     amostra=E.amostra_da_recusa({'amostra':[{'classe':COB,'geocodigo':'g1','passo':0,'campo':'tipo','antes':'1','depois':'9999',
                                              'nao_integrada':True}]})
     check('fase3: a amostra do 409 do SAP 3.65.0 (nomes do SAP) vira linha do diálogo, com a legenda',
