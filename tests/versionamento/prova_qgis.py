@@ -1842,7 +1842,12 @@ if __name__=='__main__':
         status=1
         log['erro']=''.join(traceback.format_exception(type(error),error,error.__traceback__))[-4000:]
     finally:
-        OUTPUT.write_text(json.dumps(log,ensure_ascii=False,indent=2,default=str),encoding='utf-8')
+        def _texto(o):
+            # O objeto do QGIS guardado num detalhe pode ter sido apagado (o projeto
+            # relido): o relatório sai assim mesmo, com a marca no lugar dele.
+            try: return str(o)
+            except RuntimeError as erro: return '<objeto apagado: '+str(erro)+'>'
+        OUTPUT.write_text(json.dumps(log,ensure_ascii=False,indent=2,default=_texto),encoding='utf-8')
         print(json.dumps({'cenario':SCENARIO,'status':'ok' if status==0 else 'falhou','checks':sum(1 for c in log['checks'].values() if c['ok']),
                           'erro':(log.get('erro') or '').strip().splitlines()[-1:] },ensure_ascii=False),flush=True)
         os._exit(status)

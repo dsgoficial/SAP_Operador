@@ -1583,10 +1583,10 @@ def escrita_perdida(c):
             'de produção' in texto and 'O que você já tinha salvo continua e integra no Finalizar.' in texto,texto[:1200])
     fid1=fid_de(layer,e.f1)
     c.check('a camada sem edição pendente saiu do modo de edição e travou, com o salvo intacto',
-            not layer.isEditable() and layer.isReadOnly() and not layer.startEditing() and
+            not layer.isEditable() and layer.readOnly() and not layer.startEditing() and
             layer.getFeature(fid1).attribute('nome')=='Lago A salvo' and
             'A camada '+COBTER+' saiu do modo de edição e está somente leitura no QGIS.' in texto,
-            (layer.isEditable(),layer.isReadOnly(),texto[:1200]))
+            (layer.isEditable(),layer.readOnly(),texto[:1200]))
     buffer=extra.editBuffer()
     c.check('a camada com edição não salva fica com ela, e a mensagem diz a saída',
             extra.isEditable() and extra.isModified() and buffer is not None and
@@ -1601,7 +1601,7 @@ def escrita_perdida(c):
             'Saída:' in recusa,(ok,len(e.saves)-salvos,len(e.salvamentos_sem_permissao),recusa[:500]))
     extra.rollBack()
     c.check('descartada a edição, a camada trava',
-            not extra.isEditable() and extra.isReadOnly() and not extra.startEditing(),(extra.isEditable(),extra.isReadOnly()))
+            not extra.isEditable() and extra.readOnly() and not extra.startEditing(),(extra.isEditable(),extra.readOnly()))
     nomes=c.ctrl.getActivityLayerNames()
     c.check('o pacote relido não oferece mais as duas camadas em "Carregar camadas"',
             COBTER not in nomes and EXTRA not in nomes,nomes)
@@ -1622,9 +1622,9 @@ def escrita_perdida(c):
     resposta=_atualizar(c)
     texto=(resposta.get('mensagem') or '')+' '+_mensagens(c,antes)
     c.check('a classe posta de volta: a camada volta a aceitar edição, e a mensagem diz; a outra segue travada',
-            resposta.get('atualizado') and not layer.isReadOnly() and layer.startEditing() and extra.isReadOnly() and
+            resposta.get('atualizado') and not layer.readOnly() and layer.startEditing() and extra.readOnly() and
             'A camada '+COBTER+' voltou a aceitar edição' in texto and COBTER in c.ctrl.getActivityLayerNames(),
-            (layer.isReadOnly(),extra.isReadOnly(),texto[:900]))
+            (layer.readOnly(),extra.readOnly(),texto[:900]))
     fid1=fid_de(layer,e.f1)
     c.check('e o salvamento nela volta a gravar',
             layer.isEditable() and layer.changeAttributeValue(fid1,indice,'Lago A de volta') and layer.commitChanges() and
@@ -1656,11 +1656,11 @@ def escrita_perdida(c):
         c.ctrl.prodToolsSettings,c.ctrl.canvasMonitoring=ajustes,monitor
     reaberta=camada(c.project,EXTRA); outra=camada(c.project,COBTER)
     c.check('reaberto, a camada travada volta somente leitura, com a recusa no provedor novo; a liberada, editável',
-            reaberta is not None and reaberta.isValid() and reaberta.isReadOnly() and not reaberta.startEditing() and
+            reaberta is not None and reaberta.isValid() and reaberta.readOnly() and not reaberta.startEditing() and
             bool(getattr(reaberta.dataProvider(),'_no_write',None)) and
-            outra is not None and outra.isValid() and not outra.isReadOnly() and outra.startEditing(),
+            outra is not None and outra.isValid() and not outra.readOnly() and outra.startEditing(),
             None if reaberta is None or outra is None else
-            (reaberta.isValid(),reaberta.isReadOnly(),getattr(reaberta.dataProvider(),'_no_write',None),outra.isReadOnly()))
+            (reaberta.isValid(),reaberta.readOnly(),getattr(reaberta.dataProvider(),'_no_write',None),outra.readOnly()))
     if outra is not None and outra.isEditable(): outra.rollBack()
 
     # O Finalizar diz a classe que ficou somente leitura antes de integrar.
@@ -1699,8 +1699,8 @@ def escrita_perdida_conflito(c):
     caixa=[m for m in caixas if m['tipo']=='warning' and m['titulo']=='Camadas somente leitura']
     c.check('o 409 do Atualizar trava a camada e diz numa caixa, com o painel de conflitos aberto',
             not resposta.get('atualizado') and len(caixa)==1 and 'A classe '+COBTER+' ficou somente leitura' in caixa[0]['texto'] and
-            not layer.isEditable() and layer.isReadOnly() and extra.isEditable() and not extra.isReadOnly() and
-            painel is not None and painel.is_open(),(resposta,caixas,layer.isReadOnly(),extra.isReadOnly()))
+            not layer.isEditable() and layer.readOnly() and extra.isEditable() and not extra.readOnly() and
+            painel is not None and painel.is_open(),(resposta,caixas,layer.readOnly(),extra.readOnly()))
     if painel is not None:
         try: painel.close()
         except RuntimeError: pass
@@ -1720,8 +1720,8 @@ def escrita_perdida_conflito(c):
     caixa=[m for m in caixas if m['tipo']=='warning' and m['titulo']=='Camadas somente leitura']
     c.check('o 409 do Finalizar trava a camada e diz numa caixa, e a atividade segue em execução',
             erro is not None and getattr(erro,'painelDeConflitos',False) and len(caixa)==1 and
-            'A classe '+EXTRA+' ficou somente leitura neste clone' in caixa[0]['texto'] and extra.isReadOnly() and
-            not extra.startEditing() and painel is not None and painel.is_open(),(str(erro),caixas,extra.isReadOnly()))
+            'A classe '+EXTRA+' ficou somente leitura neste clone' in caixa[0]['texto'] and extra.readOnly() and
+            not extra.startEditing() and painel is not None and painel.is_open(),(str(erro),caixas,extra.readOnly()))
     if painel is not None:
         try: painel.close()
         except RuntimeError: pass
