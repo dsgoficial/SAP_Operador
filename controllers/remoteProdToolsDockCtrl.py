@@ -507,9 +507,12 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         snapping ligado a elas; a camada de contexto de classe editável (e da liberada por
         exceção) esconde as feições da área de edição, que estão na camada editável. Também
         reabre, editável, a camada das classes já liberadas que não está no projeto. Devolve os
-        ids das camadas de contexto abertas agora; [] sem contexto."""
+        ids das camadas de contexto abertas agora; [] sem contexto.
+
+        Não na atividade aberta só para ver: o SAP só repassa a leitura do clone do lote ao
+        operador que executa a atividade, e o gerente que a abre para ver receberia a recusa."""
         contexto = self.getVersioningContext()
-        if contexto is None:
+        if contexto is None or self.isReadOnly():
             return []
         serviceBase = self.getVersioningServiceBase()
         liberadas = self.releasedClasses() if self.isOwnActivity() else []

@@ -1277,8 +1277,10 @@ class Handler(BaseHTTPRequestHandler):
         if key==('GET','status'):
             return self._send(200,dict({'repo_id':estado.lote,'generation':estado.lote_generation,'parent_id':None,'closed':None},
                                        **revisao))
-        if key==('GET','saves'):
-            return self._send(200,{'undo':None,'undoable':None,'generation':estado.lote_generation})
+        if rest[0] not in ('datasets','status','model','features','feature','extent') or len(rest)!=1:
+            # Como `repasse.js` (LEITURA_DE_CONTEXTO): só essas leituras do lote chegam ao operador.
+            estado.escritas_no_lote.append({'method':method,'rest':list(rest),'body':None})
+            return self._send(403,{'error':'Leitura do clone do lote fora do contexto: '+'/'.join(rest)})
         dataset=q.get('dataset')
         if key in (('GET','extent'),('GET','features')):
             if dataset not in estado.lote_features:
