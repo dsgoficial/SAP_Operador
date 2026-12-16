@@ -31,6 +31,14 @@ O que prova, cada grupo com o estado anterior que reprova:
   com `aceitar_perda`, e o `model.Models` lembrando o digest e a revisão POR
   REPOSITÓRIO (o clone atrás do pai tem documento próprio).
 
+- `parte` (uma parte por feição, decisão do chefe da DGEO de 2026-12-16; `model.py`,
+  puro): a divisão da geometria GeoJSON de várias partes em partes do mesmo tipo, na
+  ordem (`split_parts`), nada a dividir na de uma parte, na simples e na nula, o motivo
+  fixo da divisão de feição existente (`split_reason`), a recusa reconhecida pelo código
+  do erro ou de uma violação (`is_multipart_refusal`), a dica do que fazer, e
+  `ClassRules.single_part` lido só do `true` do documento. Reprova o plugin anterior
+  (as funções e o atributo não existem).
+
 - `linha` (4.14.0, linha de produção editável, SAP 3.67.0): o `permissoes` do Atualizar e
   do Finalizar, as classes que perderam a escrita só com `mudou` e as frases da camada
   que ficou somente leitura (quais e por quê, a travada, a com edição não salva e a
@@ -64,7 +72,7 @@ PACKAGE=PLUGIN/'modules'/'versionamento'
 # Os códigos da seção 3.4 do contrato da obra (recusas do motor) e os do SAP (seção 6.3).
 CODIGOS_MOTOR=('model_behind','model_ahead','model_chain_diverged','script_missing','script_extra','script_mismatch',
                'script_invalid','label_reused','phase_unsupported','model_loss_unaccepted','open_session','field_out',
-               'srid_change_refused','rules_out_of_model','class_unknown')
+               'srid_change_refused','rules_out_of_model','class_unknown','multipart_existing')
 CODIGOS_SAP=('modelo_atrasado','modelo_com_perda','modelo_divergente')
 # Os `kind` que o motor emite, lidos do CÓDIGO (não do contrato): `evolution.rs` do
 # serviço, no worktree do SAP 3.0 ao lado dos plugins (ou em SAP_MOTOR_EVOLUTION_RS).
@@ -1123,10 +1131,48 @@ def provar_linha(E):
           'descartada, ela fica somente leitura' in pendente,pendente)
 
 
+def provar_parte(M):
+    """Uma parte por feição (decisão do chefe da DGEO de 2026-12-16): o que o salvamento
+    divide e como diz a recusa, sem QGIS."""
+    a=[[[0,0],[1,0],[1,1],[0,1],[0,0]]]; b=[[[2,0],[3,0],[3,1],[2,1],[2,0]]]; c=[[[4,0],[5,0],[5,1],[4,1],[4,0]]]
+    duas=M.split_parts({'type':'MultiPolygon','coordinates':[a,b]})
+    check('parte: o MultiPolygon de duas partes vira dois MultiPolygon de uma, na ordem',
+          duas==[{'type':'MultiPolygon','coordinates':[a]},{'type':'MultiPolygon','coordinates':[b]}],duas)
+    linhas=M.split_parts({'type':'MultiLineString','coordinates':[[[0,0],[1,1]],[[2,2],[3,3]],[[4,4],[5,5]]]})
+    check('parte: a MultiLineString de três partes vira três, cada uma no mesmo tipo',
+          [g['type'] for g in linhas or []]==['MultiLineString']*3 and [len(g['coordinates']) for g in linhas]==[1,1,1],linhas)
+    pontos=M.split_parts({'type':'MultiPoint','coordinates':[[0,0],[1,1]]})
+    check('parte: o MultiPoint de dois pontos vira dois',
+          pontos==[{'type':'MultiPoint','coordinates':[[0,0]]},{'type':'MultiPoint','coordinates':[[1,1]]}],pontos)
+    colecao=M.split_parts({'type':'GeometryCollection','geometries':[{'type':'Point','coordinates':[0,0]},
+                                                                     {'type':'Point','coordinates':[1,1]}]})
+    check('parte: a coleção de dois membros vira duas coleções de um',
+          [len(g['geometries']) for g in colecao or []]==[1,1],colecao)
+    nada=[M.split_parts(g) for g in ({'type':'MultiPolygon','coordinates':[c]},{'type':'Polygon','coordinates':a},
+                                     {'type':'MultiPolygon','coordinates':[]},None,'texto')]
+    check('parte: nada a dividir no Multi de uma parte, na simples, na vazia, na nula e no que não é geometria',
+          nada==[None]*5,nada)
+    motivo=M.split_reason(3)
+    check('parte: o motivo da divisão de feição existente diz as partes e a regra, e é o mesmo em toda tentativa',
+          motivo==M.split_reason(3) and '3 partes' in motivo and 'uma parte por feição' in motivo and motivo!=M.split_reason(2),motivo)
+    check('parte: a recusa é reconhecida pelo código do erro ou pelo de uma violação, e só por ele',
+          M.is_multipart_refusal('multipart_not_allowed') and
+          M.is_multipart_refusal('refused',[{'code':'domain'},{'code':'multipart_not_allowed'}]) and
+          not M.is_multipart_refusal('refused',[{'code':'domain'}]) and not M.is_multipart_refusal(None,None),
+          [M.MULTIPART])
+    check('parte: a dica diz o que fazer (dividir pelo painel ou apagar as partes a mais) e salvar de novo',
+          'Dividir feição' in M.MULTIPART_HINT and 'partes a mais' in M.MULTIPART_HINT and 'salve de novo' in M.MULTIPART_HINT,
+          M.MULTIPART_HINT)
+    spec={'name':'edgv.cobter_area_a','fields':[{'name':'nome','kind':'text'}]}
+    lidas=[M.class_rules(doc,{},spec).single_part for doc in ({'single_part':True},{},{'single_part':False},{'single_part':'true'})]
+    check('parte: ClassRules.single_part só com o true do documento',lidas==[True,False,False,False],lidas)
+
+
 def rodar():
     RESULTS.clear()
     m=carregar()
-    for nome,funcao in (('linha',lambda:provar_linha(m['evolucao'])),
+    for nome,funcao in (('parte',lambda:provar_parte(m['model'])),
+                        ('linha',lambda:provar_linha(m['evolucao'])),
                         ('fase3',lambda:provar_fase3(m['evolucao'])),
                         ('fase4',lambda:provar_fase4(m['evolucao'],m['qualidade'])),
                         ('fase2',lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model'])),
@@ -1143,6 +1189,16 @@ def rodar():
 def degradacoes(m):
     """Versões erradas plausíveis da saída real, uma por vez (a prova tem de reprovar cada uma)."""
     E=m['evolucao']; M=m['model']; Q=m['qualidade']
+    # Uma parte por feição (2026-12-16): a divisão que não divide, a que perde a última parte,
+    # a que muda o tipo para o simples, o motivo com o número variável fora, a recusa não reconhecida.
+    yield 'parte: nada se divide',M,'split_parts',lambda geometry:None
+    yield 'parte: a última parte se perde',M,'split_parts',\
+        (lambda orig:lambda geometry:(orig(geometry) or [None])[:-1] or None)(M.split_parts)
+    yield 'parte: a parte no tipo simples',M,'split_parts',\
+        (lambda orig:lambda geometry:[{'type':g['type'][5:],'coordinates':g['coordinates'][0]} if g.get('type','').startswith('Multi') else g
+                                      for g in orig(geometry)] if orig(geometry) else None)(M.split_parts)
+    yield 'parte: o motivo sem o número de partes',M,'split_reason',lambda parts:'Divisão ao salvar.'
+    yield 'parte: a recusa só pelo código do erro',M,'is_multipart_refusal',lambda code,violations=():code==M.MULTIPART
     # Linha de produção editável (4.14.0): o permissoes lido só do topo (perde o do
     # Finalizar), a lista sem olhar `mudou`, a classe só pelo nome inteiro, a frase sem o
     # porquê e a camada pendente dita como travada.
@@ -1387,7 +1443,7 @@ def main():
                 restaurar=lambda modulo=modulo,atributo=atributo,original=original:setattr(modulo,atributo,original)
             try:
                 RESULTS.clear()
-                for funcao in (lambda:provar_linha(m['evolucao']),
+                for funcao in (lambda:provar_parte(m['model']),lambda:provar_linha(m['evolucao']),
                                lambda:provar_fase3(m['evolucao']),lambda:provar_fase4(m['evolucao'],m['qualidade']),
                                lambda:provar_fase2(m['evolucao'],m['qualidade'],m['model']),
                                lambda:provar_frases(m['evolucao']),

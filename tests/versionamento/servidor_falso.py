@@ -28,6 +28,13 @@ aceita `geometry_wkb` e recusa com 413 o corpo acima de `limits.body_bytes`;
 `GET .../sessions/{sid}/items/{classe}/{id}/geometry?side=` responde a
 geometria adiada de `geometrias_item` em WKB base64.
 
+Uma parte por feição (decisão do chefe da DGEO de 2026-12-16), ligada por cenário:
+com `uma_parte`, o salvamento e o `lineage/split` recusam a geometria de mais de uma
+parte com 409 `multipart_not_allowed` e a violação de mesmo código (classe,
+identidade, campo e partes), como o motor num modelo com `single_part`; o documento do
+modelo diz `single_part: true`, a não ser com `uma_parte_no_documento` False (o
+serviço recusa sem o cliente saber da regra, para a prova da mensagem).
+
 Responde, só em memória e só no endereço de loopback que o sistema escolher,
 às rotas que o SAP Operador usa numa atividade versionada (tipo 4) e no
 pacote de um servidor antigo, do tipo 2 (modo `recusa`), que o plugin recusa: login, `distribuicao/verifica`, `distribuicao/finaliza` (409 com
@@ -294,6 +301,8 @@ class Estado:
         # classes cuja leitura falha (500); as geometrias adiadas dos itens,
         # {(classe, id): {lado: GeoJSON}}; e o tamanho de cada corpo recebido.
         self.limites={}; self.capacidades_extra=[]; self.orcamento_pagina=None
+        # Uma parte por feição (2026-12-16): ver o cabeçalho.
+        self.uma_parte=False; self.uma_parte_no_documento=True
         self.falhar_leitura=set(); self.geometrias_item={}
         # Metadado de qualidade (obra de 2026-12-12, contrato seção 6 e Desvios): os
         # gestos recebidos (POST /api/qualidade/gesto e /gestos), o estado de qualidade
@@ -814,6 +823,7 @@ class Estado:
         modelo={'digest':self.digest_modelo,'domains':{'tipo_massa_dagua':[{'code':1,'label':'Lago (1)'},{'code':2,'label':'Represa (2)'}]},
                 'classes':{cobter:{'identity':{'kind':'uuid','field':'id'},
                                                    'fields':{'tipo_massa_dagua':{'domain':'tipo_massa_dagua'},'nome':{'max_length':80}}}}}
+        if self.uma_parte and self.uma_parte_no_documento: modelo['single_part']=True
         # Fase 2: os valores, os domínios e as regras acrescentados pela revisão.
         for dominio,valores in self.dominios_extra.items():
             modelo['domains'].setdefault(dominio,[]).extend(copy.deepcopy(valores))
@@ -889,6 +899,12 @@ class Estado:
                          for feature in body.get('inserts') or []]
         if violations:
             return 409,{'error':'Salvamento recusado.','code':'model_violation','violations':violations}
+        multipartes=self.multipartes(dataset,(body.get('inserts') or [])+(body.get('updates') or []))
+        if multipartes:
+            # Como o motor (`Model::check`, `single_part`): nada se grava, e o código vai no topo.
+            return 409,{'error':'Salvamento recusado pelo modelo do repositório; nada foi gravado: '+str(len(multipartes))+
+                        ' feição(ões) com geometria de mais de uma parte (o modelo aceita uma parte por feição: divida a feição).',
+                        'code':'multipart_not_allowed','violations':multipartes}
         if self.campos_estritos:
             # Como o codec do motor (`ClassState::from_raw`): todo campo do schema, uma vez, e nenhum outro.
             nomes={f['name'] for f in self.specs[dataset]['fields']}
@@ -939,6 +955,20 @@ class Estado:
         self.desfeitos[last['revision']]=answer
         return 200,answer
 
+    def multipartes(self,dataset,features):
+        """As violações `multipart_not_allowed` das feições com geometria de mais de uma parte,
+        com `uma_parte` (como `Model::check` do motor num modelo com `single_part`)."""
+        if not self.uma_parte: return []
+        found=[]
+        for feature in features:
+            geometry=feature.get('geometry') or {}
+            partes=len(geometry.get('coordinates') or []) if str(geometry.get('type','')).startswith('Multi') else 1
+            if partes>1:
+                found.append({'dataset':dataset,'id':feature.get('id'),'field':'geom','code':'multipart_not_allowed',
+                              'detail':'geometria com '+str(partes)+' partes; o modelo do repositório aceita uma parte por '
+                                       'feição: divida a feição (lineage/split na feição existente, uma feição nova por parte na inclusão)'})
+        return found
+
     def lineage_op(self,operation,body):
         # Como o serviço real (service/src/lineage_ops.rs, `reason`): o motivo
         # ausente, não texto ou em branco é 409, antes da geração e da classe.
@@ -984,6 +1014,10 @@ class Estado:
             self.reclassificacoes.append(copy.deepcopy(body))
             answer={'event_id':uuid.uuid4().hex,'deprecated':{'dataset':dataset,'id':body['id']},'successor':{'dataset':target,'id':identity}}
         elif operation=='split':
+            if self.multipartes(dataset,body['parts']):
+                # Como o motor (lineage.rs): cada sucessora precisa de uma geometria de uma parte.
+                return 409,{'error':'Operação de linhagem recusada: cada sucessora precisa de uma geometria de uma parte '
+                            '[multipart_not_allowed].','code':'multipart_not_allowed'}
             original=self.features[dataset].pop(body['id']); before[body['id']]=original; created=[]
             for part in body['parts']:
                 identity=_id(); created.append(identity); before[identity]=None
@@ -997,8 +1031,10 @@ class Estado:
             for old in body['ids']: self.lineage[old]={'operation':'fuse','successors':[identity],'reason':body.get('reason','')}
             answer={'result':identity}
         self.generation+=1
-        self.saves.append({'dataset':dataset,'before':before,'revision':uuid.uuid4().hex})
-        return 200,dict(answer,generation=self.generation)
+        # Como o motor (lineage_ops.rs): a resposta é o status depois da operação, com a revisão.
+        revision=uuid.uuid4().hex
+        self.saves.append({'dataset':dataset,'before':before,'revision':revision})
+        return 200,dict(answer,generation=self.generation,revision=revision)
 
 
 class Handler(BaseHTTPRequestHandler):

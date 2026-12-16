@@ -123,6 +123,11 @@ Cenários:
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
+- Uma parte por feição (decisão do chefe da DGEO de 2026-12-16), em `prova_parte.py`
+  (o mesmo comando, com o nome do cenário): `parte_nova` (a feição nova de duas partes
+  vira duas feições), `parte_existente` (a existente editada em duas partes vai a
+  `lineage/split`), `parte_recusa` (a recusa `multipart_not_allowed` diz o que fazer) e
+  `parte_desfazer` (o desfazer do salvamento que dividiu é recusado, e o seguinte desfaz).
 - Salvamento em partes, tudo ou nada com retomada (decisão do chefe de
   2026-12-05), em `prova_partes.py`, contra o serviço REAL (o binário
   `dsg-service` em modo SAP, endereço e token pelo ambiente; o modo de rodar
@@ -290,6 +295,7 @@ def main():
     check('login',ctrl.authUser(servidor_falso.USER,'senha-de-teste',url))
     import prova_conflitos
     import prova_teto
+    import prova_parte
     import prova_pendencias
     import prova_andamento
     import prova_evolucao
@@ -322,6 +328,15 @@ def main():
         layers={layer.name():layer for layer in project.mapLayers().values() if isinstance(layer,QgsVectorLayer) and layer.name()!='moldura'}
         prova_teto.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,layers=layers,iface=iface,project=project,
                                                qgisApi=qgisApi,servidor_falso=servidor_falso))
+        return
+    if SCENARIO in prova_parte.SCENARIOS:
+        # Uma parte por feição (2026-12-16): a classe em MultiPolygon e o serviço com a regra antes de abrir.
+        prova_parte.preparar(SCENARIO,estado,servidor_falso)
+        ctrl.sapActivity=sap.getActivity()
+        ctrl.loadActivityLayers()
+        layers={layer.name():layer for layer in project.mapLayers().values() if isinstance(layer,QgsVectorLayer) and layer.name()!='moldura'}
+        prova_parte.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,layers=layers,iface=iface,project=project,
+                                                qgisApi=qgisApi,servidor_falso=servidor_falso))
         return
     if SCENARIO in prova_conflitos.SCENARIOS:
         # Ferramenta de conflito (obra F1 a F4) e o recibo do salvamento: prova_conflitos.py.

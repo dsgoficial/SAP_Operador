@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 4.16.0
+
+Uma parte por feição (decisão do chefe da DGEO de 2026-12-16: a EDGV Topo 2.0 1.1.0 não tem mais o gatilho que dividia a multiparte, e quem divide é o SAP). Vale com o motor de versionamento do SAP 3.71.0, que anuncia `single_part`; contra o motor anterior nada muda.
+
+Novas funcionalidades:
+- Ao salvar numa classe cujo modelo exige uma parte por feição, a feição NOVA de várias partes vira uma feição nova por parte, com os mesmos atributos, num pedido só; a feição EXISTENTE editada em várias partes vai ao `lineage/split` do serviço, com os atributos editados e o motivo fixo da divisão ao salvar, e a camada mostra as sucessoras.
+- A recusa `multipart_not_allowed` do serviço (de um caminho que não dividiu) vira frase com a feição e o que fazer: "Dividir feição", no painel, ou apagar as partes que sobram.
+- O "Desfazer último salvamento" depois de um salvamento que dividiu feição é recusado com a frase, sem pedido ao serviço: cada divisão é um salvamento próprio, e desfazer só a última deixaria o salvamento pela metade.
+
 ## 4.15.0
 
 Requer o SAP 3.68.0 (os três modos de produção: linha de produção, empreitada e correção pontual; o clone do lote passa a levar todas as classes da base, com a margem, e o pacote da atividade traz o contexto). Contra o SAP 3.67.0, o pacote não traz `versionamento.contexto`, nenhum contexto carrega, "Liberar camada" não aparece, e o plugin segue como na 4.14.0.
