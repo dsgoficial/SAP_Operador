@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## 4.17.0
+
+A produção avulsa do SAP 3.81.0: o trabalho sem banco, sem camada e sem projeto, só com início, pausa e fim. Contra o SAP anterior, nada muda.
+
+Novas funcionalidades:
+- Ao entrar e ao pedir trabalho, o plugin pergunta ao SAP pelo trabalho de qualquer modo de produção (`distribuicao/trabalho` e `distribuicao/proximo`). A atividade da base abre como sempre. Contra o SAP sem essas rotas, vale o pedido de antes.
+- Atividade avulsa: o painel mostra o cartão dela (nome com o número, trabalho, lote, os primeiros produtos, orientação, situação e desde quando está aberta), com **Pausar** e **Finalizar**, cada um com observação opcional. Pausada, o cartão oferece **Pedir trabalho**. Finalizada, o plugin pede a próxima, sem limpar o projeto que a pessoa tiver aberto.
+- Anotação de tiles: o plugin diz o lote e que ela se faz no DSGEdit, sem iniciar nada.
+- Ao passar da atividade da base para a avulsa, saem as camadas, o menu de aquisição, os estilos e o monitoramento da anterior. Com alterações não salvas, as camadas ficam no projeto, com o aviso.
+- Se a atividade avulsa mudou por fora (o gerente a pausou, por exemplo), a mensagem do SAP aparece e o cartão se atualiza.
+
+Correções:
+- A janela de login mostrava a versão 4.15.0 na 4.16.0.
+
 ## 4.16.0
 
 Uma parte por feição (decisão do chefe da DGEO de 2026-12-16: a EDGV Topo 2.0 1.1.0 não tem mais o gatilho que dividia a multiparte, e quem divide é o SAP). Vale com o motor de versionamento do SAP 3.71.0, que anuncia `single_part`; contra o motor anterior nada muda.

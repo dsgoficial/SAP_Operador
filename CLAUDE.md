@@ -45,6 +45,7 @@ icons/                   # Ícones e imagens
 - **Interfaces**: Classes abstratas com prefixo `I` (ex: `IQgisApi`, `ISapApi`)
 - **Dependency Injection**: Controllers recebem dependências no construtor
 - **Contexto e exceção de escopo (4.15.0)**: o `versionamento.contexto` do pacote (o clone do LOTE) abre somente leitura no grupo "Contexto (somente leitura)", e "Liberar camada" pede a exceção de escopo ao SAP; o código mora em `modules/qgis/contextoVersionado.py`, fora de `modules/versionamento/` (que vai igual ao SAP Gerente), e no `remoteProdToolsDockCtrl.py`
+- **Produção avulsa (4.17.0)**: a fila vem de `distribuicao/trabalho` e `proximo` (`{ tipo, dados }`), e a queda para `verifica` e `inicia` no SAP anterior à 3.81.0 mora só em `SapHttp._workOrActivity`. Com a avulsa aberta, o `remoteProdToolsDockCtrl.py` tem `looseActivity` e a `sapActivity` é None: código da base que se apoie na `sapActivity` não roda nela. O contrato é `docs/avulsa.md` do `controle_acervo`
 - **Ferramentas de Edição (4.6.0)**: na atividade de Edição (`tipo_fase_id` 4) em execução, "Gerar carta" e "Ferramentas de edição" chamam a Ferramentas de Edição instalada, achada em `qgis.utils.plugins` e nunca importada; o contrato (versão mínima 2.6.0, `INTEGRACAO_SAP_OPERADOR`) e as mensagens estão em `modules/qgis/ferramentasEdicao.py`
 
 ## Convenções

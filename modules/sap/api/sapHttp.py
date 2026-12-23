@@ -22,15 +22,21 @@ MODELO_ATRASADO = evolucao.CODIGO_ATRASADO
 # A perda na subida do modelo que o operador não aceitou (o código do motor): nada
 # mudou, e o pedido se repete com o aceite; é aviso.
 PERDA_NAO_ACEITA = 'model_loss_unaccepted'
+# Código do SAP para "sem atividades disponíveis para iniciar" (D8).
+FILA_VAZIA = 'fila_vazia'
+# As recusas da fila e da produção avulsa (SAP 3.81.0): a frase do servidor já diz o
+# que houve, e nada quebrou.
+RECUSAS_DE_TRABALHO = ('trabalho_aberto', 'atividade_bloqueada', 'atividade_ja_iniciada', 'atividade_nao_aberta',
+                       'atividade_de_outro', 'lote_encerrado')
 
 
 def avisoDoVersionamento(error):
     """O aviso de uma recusa do SAP que não é erro: None quando `error` não é o
-    409 de andamento nem a recusa do serviço (quem chama mostra o erro); '' quando
+    409 de andamento nem a recusa do serviço ou da fila (quem chama mostra o erro); '' quando
     a espera já avisou (nada mais a mostrar); senão a frase do SAP, para uma
     caixa de AVISO, com o botão habilitado."""
     if getattr(error, 'codigo', None) not in (OPERACAO_EM_ANDAMENTO, RECUSA_VERSIONAMENTO, MODELO_ATRASADO,
-                                                 PERDA_NAO_ACEITA):
+                                                 PERDA_NAO_ACEITA) + RECUSAS_DE_TRABALHO:
         return None
     if getattr(error, 'avisado', False):
         return ''
@@ -284,6 +290,58 @@ class SapHttp(ISapApi):
         if response:
             return response.json()
         return {}
+
+    # A fila entre todos os modos de produção (4.17.0, SAP 3.81.0): `dados` é None ou
+    # { tipo, dados }, com o pacote do `verifica` ('atividade'), o cartão da avulsa
+    # ('avulsa') ou { lote_id, lote } ('tile').
+
+    def _workOrActivity(self, askWork, askActivity):
+        """A única ponte com o SAP anterior à 3.81.0, que não tem as rotas da fila entre os
+        modos (404): vale a da base, na forma da rota nova."""
+        try:
+            return askWork().json()
+        except SapHttpError as error:
+            if error.status != 404:
+                raise
+        answer = askActivity()
+        package = answer.get('dados')
+        return dict(answer, dados={'tipo': 'atividade', 'dados': package} if package else None)
+
+    def getWork(self):
+        """O trabalho aberto da pessoa, de qualquer modo."""
+        return self._workOrActivity(
+            lambda: self.httpGet("{0}/distribuicao/trabalho".format(self.getServer())),
+            self.getActivity
+        )
+
+    def nextWork(self):
+        """Escolhe e inicia o próximo trabalho (o tile não se inicia). A fila vazia sai como no
+        `inicia`: SapHttpError com o código `fila_vazia`."""
+        answer = self._workOrActivity(
+            lambda: self.httpPostJson("{0}/distribuicao/proximo".format(self.getServer()), {}),
+            self.initActivity
+        )
+        if not answer.get('dados'):
+            raise SapHttpError('Sem atividades disponíveis para iniciar', 400, FILA_VAZIA)
+        return answer
+
+    def _postLooseActivity(self, activityId, action, note):
+        return self._data(self.httpPostJson(
+            "{0}/avulsa/atividade/{1}/{2}".format(self.getServer(), activityId, action),
+            {'observacao': note} if note else {}
+        ))
+
+    def pauseLooseActivity(self, activityId, note=''):
+        """Pausa a atividade avulsa: o cartão atualizado."""
+        return self._postLooseActivity(activityId, 'pausar', note)
+
+    def endLooseActivity(self, activityId, note=''):
+        """Finaliza a atividade avulsa: o cartão atualizado."""
+        return self._postLooseActivity(activityId, 'finalizar', note)
+
+    def getLooseWork(self):
+        """As atividades avulsas da pessoa: {aberto, liberadas, esperando, finalizadas}."""
+        return self._data(self.httpGet("{0}/avulsa/meu_trabalho".format(self.getServer())))
 
     def endActivity(self, data):
         response = self.httpPostJson(

@@ -9,11 +9,9 @@ from qgis.PyQt import sip
 
 from SAP_Operador.modules.versionamento import camadas
 from SAP_Operador.modules.versionamento.regras import aplicarRegrasDeFormatacao
-from SAP_Operador.modules.sap.api.sapHttp import avisoDoVersionamento
+from SAP_Operador.modules.sap.api.sapHttp import FILA_VAZIA, SapHttpError, avisoDoVersionamento
+from SAP_Operador.modules.sap.dataModels.sapLooseActivity import SapLooseActivity
 from SAP_Operador.modules.qgis import contextoVersionado
-
-# Código do SAP para "sem atividades disponíveis para iniciar" (D8).
-FILA_VAZIA = 'fila_vazia'
 
 # Estatística de Regras que ainda não rodou (D10, 4.5.0): o Finalizar fica
 # barrado até ela rodar e dar zero (regra de 02SET25). Antes o estado era o
@@ -58,6 +56,9 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         # "Abrir Atividade do Operador"): servidor, token e novo login dele, e
         # se abre só para ver. None no fluxo do próprio operador.
         self.externalSession = None
+        # O cartão da produção avulsa aberto (SapLooseActivity, 4.17.0). Com ele, a
+        # `sapActivity` é None: nada do que é da base tem atividade em que agir.
+        self.looseActivity = None
 
         # A Estatística de Regras ainda não rodou: o Finalizar fica barrado (D10).
         self.total_rule_violations = RULE_STATISTICS_NOT_RUN
@@ -87,11 +88,25 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             self.prodToolsSettings.checkPluginUpdates()
             if self.productionTools is None:
                 return
-            self.removeDock()
-            self.sapActivity = self.sap.getActivity()
+            wasLoose = self.looseActivity is not None
+            # O cartão da avulsa só sai com a resposta: se o SAP falhar, dá para pedir de novo.
+            if not wasLoose:
+                self.removeDock()
+            activity = self.sap.getActivity()
+            if isinstance(activity, SapLooseActivity):
+                self.showLooseActivity(activity)
+                return True
+            if wasLoose:
+                self.removeDock()
+            self.looseActivity = None
+            self.sapActivity = activity
             self.resetRuleStatistics(self.sapActivity)
             if self.sapActivity is None:
                 return
+            if wasLoose:
+                # O que o login liga na base e a avulsa deixou desligado.
+                self.loadChangeStyleTool(self.sapActivity.getStylesName())
+                self.processingFactoryDsgTools.createProcessing('GenericSelectionToolParameters', self).run({})
             self.loadShortcuts()
             self.productionTools = self.guiFactory.makeRemoteProductionToolsDock(self, self.sap, self.productionTools)
             if self.workflowToolbox is None:
@@ -110,7 +125,12 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                     QMessageBox.StandardButton.Ok
                 )
                 self.cleanupAfterNoActivities()
-                self.closeOperatorWindow()
+                if self.looseActivity is not None:
+                    # O projeto aberto durante a avulsa é da pessoa: não se limpa.
+                    self.looseActivity = None
+                    self.removeDock()
+                else:
+                    self.closeOperatorWindow()
             elif avisoDoVersionamento(e) is not None:
                 # O início da próxima atividade que continua no servidor (o
                 # operador parou de esperar a barra, que já avisou) ou que o
@@ -152,7 +172,11 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         # fecha em seguida, e a atividade não chega a ser pedida.
         if sapActivity is None and self.prodToolsSettings.checkPluginUpdates() is True:
             return None
-        self.sapActivity = self.sap.getActivity() if sapActivity is None else sapActivity
+        activity = self.sap.getActivity() if sapActivity is None else sapActivity
+        if isinstance(activity, SapLooseActivity):
+            return self.showLooseActivity(activity)
+        self.closeLooseActivity()
+        self.sapActivity = activity
         self.resetRuleStatistics(self.sapActivity)
         if not self.sapActivity:
             return
@@ -168,6 +192,98 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         self.autoLotPresence()
 
         return self.productionTools
+
+    # Produção avulsa (4.17.0, SAP 3.81.0): sem banco, camada nem projeto, só o cartão com
+    # Pausar e Finalizar. O contrato está em docs/avulsa.md do SAP 3.0.
+
+    def getLooseActivity(self):
+        return self.looseActivity
+
+    def showLooseActivity(self, activity):
+        """O painel com o cartão da avulsa; o que era da base sai antes."""
+        if self.looseActivity is None:
+            self.leaveBaseActivity()
+        self.externalSession = None
+        self.sapActivity = None
+        self.looseActivity = activity
+        self.removeDock()
+        self.productionTools = self.guiFactory.makeLooseProductionToolsDock(self, self.productionTools)
+        self.qgis.addDockWidget(self.productionTools, side='left')
+        return self.productionTools
+
+    def updateLooseActivity(self, activity):
+        """Refaz o cartão no painel aberto; None (não é mais da pessoa) o fecha."""
+        if activity is None:
+            self.closeLooseActivity()
+            return
+        self.looseActivity = activity
+        self.guiFactory.makeLooseProductionToolsDock(self, self.productionTools)
+
+    def closeLooseActivity(self):
+        if self.looseActivity is None:
+            return
+        self.looseActivity = None
+        self.productionTools.close()
+
+    def closedDock(self):
+        self.looseActivity = None
+        super().closedDock()
+
+    def leaveBaseActivity(self):
+        """Desliga o que a atividade da base deixou: monitoramento, estilos, menu, janelas e
+        camadas. Edição não salva não se descarta: as camadas ficam, com o aviso."""
+        self.cleanupAfterNoActivities()
+        if self.changeStyleWidget and not sip.isdeleted(self.changeStyleWidget):
+            self.changeStyleWidget.clearStyles()
+        if self.acquisitionMenu:
+            self.acquisitionMenu.removeMenuDock()
+            self.acquisitionMenu = None
+        if self.workflowToolbox is not None:
+            self.workflowToolbox.refreshToolboxObject()
+            self.workflowToolbox = None
+        panel = getattr(self, 'versioningPanel', None)
+        if panel is not None and not sip.isdeleted(panel):
+            panel.close()
+        if not self.sapActivity:
+            return
+        if self.qgis.hasModifiedLayers():
+            self.showWarningMessageBox(
+                self.qgis.getMainWindow(),
+                'Aviso',
+                'As camadas da atividade anterior ficaram no projeto, porque há alterações não salvas.'
+            )
+            return
+        self.qgis.cleanProject()
+
+    def pauseLooseActivity(self):
+        activity = self.sendLooseActivity('Pausar atividade', self.sap.pauseLooseActivity)
+        if activity is not None:
+            self.updateLooseActivity(activity)
+
+    def endLooseActivity(self):
+        activity = self.sendLooseActivity('Finalizar atividade', self.sap.endLooseActivity)
+        if activity is None:
+            return
+        self.updateLooseActivity(activity)
+        # A próxima, como depois do Finalizar da base, sem limpar o projeto: o plugin não pôs
+        # nada nele.
+        self.reload()
+
+    def sendLooseActivity(self, title, send):
+        """Pede a observação e envia; devolve o cartão novo. None quando a pessoa desistiu ou o
+        SAP recusou: a recusa quer dizer que a atividade mudou por fora, e o cartão se relê."""
+        note, accepted = QInputDialog.getMultiLineText(self.productionTools, title, 'Observação (opcional):')
+        if not accepted:
+            return None
+        activityId = self.looseActivity.getId()
+        try:
+            return send(activityId, note.strip())
+        except SapHttpError as error:
+            if error.status not in (403, 404, 409):
+                raise
+            self.showWarningMessageBox(self.productionTools, 'Aviso', str(error))
+        self.updateLooseActivity(self.sap.rereadLooseActivity(activityId))
+        return None
 
     @staticmethod
     def normalizeExternalSession(session):
@@ -214,6 +330,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
                 self.externalSession['token'],
                 self.externalSession['reautenticar']
             )
+        self.closeLooseActivity()
         self.sapActivity = sapActivity
         self.resetRuleStatistics(self.sapActivity)
         self.loadShortcuts()
@@ -988,6 +1105,10 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         return password if accepted and password else None
 
     def readProjectCallback(self):
+        if self.looseActivity is not None:
+            # A avulsa não tem projeto: abrir um não fecha o cartão nem confere atividade.
+            self.qgis.removeProjectVariable('productiontools:password')
+            return
         if self.productionTools:
             self.productionTools.close()
         # Projeto reaberto: a estatística rodada antes, nesta sessão do QGIS, não vale.
@@ -1032,7 +1153,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         )
 
     def createProjectCallback(self):
-        if self.productionTools:
+        if self.productionTools and self.looseActivity is None:
             self.productionTools.close()
         self.resetRuleStatistics()
         self.canvasMonitoring.stop()

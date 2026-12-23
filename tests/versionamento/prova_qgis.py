@@ -120,6 +120,10 @@ Cenários:
   `liberar_recusa` (a justificativa curta, a recusa do SAP, o SAP sem a rota e a atividade só
   para ver) e `liberar_adiada` (a exceção gravada com a entrega ao clone para depois: o 409
   `operacao_em_andamento` e o erro com `dados.excecao`, e a camada que abre no Atualizar).
+- A produção avulsa (4.17.0, SAP 3.81.0), em `prova_avulsa.py` (o mesmo comando, com o nome
+  do cenário): `avulsa_cartao` (o cartão, Pausar, Finalizar e a próxima), `avulsa_recusa`
+  (as recusas do SAP e o cartão relido), `avulsa_troca` (da base para a avulsa e de volta),
+  `avulsa_tile` (a anotação, que é do DSGEdit) e `avulsa_servidor_antigo` (sem as rotas novas).
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`
   (o mesmo comando, com o nome do cenário): `teto_leitura`,
   `teto_falha_leitura`, `teto_salvamento` e `teto_conflito`.
@@ -300,6 +304,11 @@ def main():
     import prova_andamento
     import prova_evolucao
     import prova_modos
+    import prova_avulsa
+    if SCENARIO in prova_avulsa.SCENARIOS:
+        prova_avulsa.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,
+                                                 qgisApi=qgisApi,servidor_falso=servidor_falso,url=url))
+        return
     if SCENARIO in prova_modos.SCENARIOS:
         # O contexto e a exceção de escopo (os três modos de produção, 4.15.0): prova_modos.py.
         prova_modos.run(SCENARIO,check,log,dict(ctrl=ctrl,sap=sap,estado=estado,iface=iface,project=project,

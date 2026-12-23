@@ -17,6 +17,15 @@ class GUIFactory(IGUIFactory):
         director.constructRemoteProductionToolsDock( builder, controller, sap )
         return builder.getResult()
 
+    def makeLooseProductionToolsDock(self, controller, obj=None):
+        director = ProductionToolsDirector()
+        builder = ProductionToolsBuilder()
+        if obj is not None:
+            obj.removeAllWidgets()
+            builder.setObject(obj)
+        director.constructLooseProductionToolsDock( builder, controller )
+        return builder.getResult()
+
     def makeLocalProductionToolsDock(self, controller, obj=None):
         director = ProductionToolsDirector()
         builder = ProductionToolsBuilder()

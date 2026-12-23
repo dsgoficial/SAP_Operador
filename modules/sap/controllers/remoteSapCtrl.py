@@ -4,9 +4,11 @@ from SAP_Operador.modules.sap.factories.dataModelFactory import DataModelFactory
 from SAP_Operador.modules.sap.factories.guiFactory import GUIFactory
 from SAP_Operador.modules.utils.factories.utilsFactory import UtilsFactory
 from SAP_Operador.modules.sap.api.sapHttp import SapHttpError, VersioningConflict, avisoDoVersionamento
+from SAP_Operador.modules.sap.dataModels.sapLooseActivity import SapLooseActivity
 from SAP_Operador.modules.versionamento import andamento
 from SAP_Operador.modules.versionamento import evolucao
 from qgis.PyQt import QtCore, uic, QtWidgets
+import html
 
 # O 409 com sessão no finaliza e no atualizar, com o painel de conflitos aberto (2026-12-11).
 CONFLICTS_IN_PANEL = ('A atividade continua em execução: há conflitos de integração a resolver. Resolva-os no painel '
@@ -145,7 +147,7 @@ class RemoteSapCtrl(SapCtrl):
         self.authUser(user, password, server)
 
     def initActivity(self):
-        response = self.sapApi.initActivity()
+        response = self.sapApi.nextWork()
         if not( response['success'] and 'dados' in response and response['dados'] ):
             self.showErrorMessageBox(
                 self.qgis.getMainWindow(),
@@ -158,18 +160,39 @@ class RemoteSapCtrl(SapCtrl):
     def getUserName(self):
         return self.activityDataModel.getUserName()
 
-    def getActivity(self):
-        response = self.sapApi.getActivity()
-        if 'dados' in response and response['dados']:  
-            if self.refuseUnsupportedActivity(response):
-                return None
-            self.setupActivityDataModel(response)
-            #self.activityDataModel.setData(response)
-            self.qgis.setProjectVariable(
-                'productiontools:activityName', 
-                self.activityDataModel.getDescription()
+    def openWork(self, response):
+        """O que o painel mostra do trabalho que o SAP mandou (`{ tipo, dados }`): o modelo da
+        atividade da base, o cartão da avulsa (SapLooseActivity), ou None no pacote recusado e
+        no tile, que se faz no DSGEdit."""
+        work = response['dados']
+        if work['tipo'] == 'tile':
+            self.showInfoMessageBox(
+                self.qgis.getMainWindow(),
+                'Aviso',
+                '<p>Seu trabalho agora é a anotação de tiles do lote <b>{0}</b>.</p>'
+                '<p>Ela se faz no DSGEdit: abra o DSGEdit para continuar.</p>'.format(html.escape(str(work['dados']['lote'])))
             )
-            return self.activityDataModel
+            return None
+        if work['tipo'] == 'avulsa':
+            # O pacote da atividade anterior da base deixa de valer.
+            self.setupActivityDataModel({})
+            return SapLooseActivity(work['dados'])
+        package = dict(response, dados=work['dados'])
+        if self.refuseUnsupportedActivity(package):
+            return None
+        self.setupActivityDataModel(package)
+        return self.activityDataModel
+
+    def getActivity(self):
+        response = self.sapApi.getWork()
+        if response.get('dados'):
+            activity = self.openWork(response)
+            if activity is self.activityDataModel:
+                self.qgis.setProjectVariable(
+                    'productiontools:activityName', 
+                    self.activityDataModel.getDescription()
+                )
+            return activity
         if not self.showQuestionMessageBox(
                 self.qgis.getMainWindow(),
                 'Atenção',
@@ -178,11 +201,7 @@ class RemoteSapCtrl(SapCtrl):
             return None
         response = self.initActivity()
         if response:
-            if self.refuseUnsupportedActivity(response):
-                return None
-            self.setupActivityDataModel(response)
-            #self.activityDataModel.setData(response)
-            return self.activityDataModel
+            return self.openWork(response)
         self.showInfoMessageBox(
             self.qgis.getMainWindow(),
             'Aviso',
@@ -190,6 +209,19 @@ class RemoteSapCtrl(SapCtrl):
                 </p><p>Procure seu chefe de seção.</p>'''
         )
         
+
+    def pauseLooseActivity(self, activityId, note):
+        return SapLooseActivity(self.sapApi.pauseLooseActivity(activityId, note))
+
+    def endLooseActivity(self, activityId, note):
+        return SapLooseActivity(self.sapApi.endLooseActivity(activityId, note))
+
+    def rereadLooseActivity(self, activityId):
+        """A atividade avulsa como o SAP a tem agora, ou None quando ela não é mais da pessoa."""
+        work = self.sapApi.getLooseWork()
+        cards = [(work['aberto'] or {}).get('avulsa')] + work['liberadas'] + work['esperando'] + work['finalizadas']
+        card = next((c for c in cards if c and c['atividade_id'] == activityId), None)
+        return SapLooseActivity(card) if card else None
 
     def getCurrentActivity(self):
         response = self.sapApi.getActivity()

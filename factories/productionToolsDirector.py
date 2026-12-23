@@ -60,6 +60,15 @@ class ProductionToolsDirector:
         builder.setShortcutDescription(controller.getShortcutQgisDescription())
         builder.addPomodoro(controller.getPomodoroWidget())
 
+    def constructLooseProductionToolsDock(self, builder, controller):
+        builder.setController(controller)
+        builder.addActivityWidget(
+            'Atividade avulsa:',
+            self.activityWidgetFactory.makeLooseActivityWidget(controller=controller)
+        )
+        builder.setBaseTabsVisible(False)
+        builder.addPomodoro(controller.getPomodoroWidget())
+
     def constructLocalProductionToolsDock(self, builder, controller):
         builder.setController(controller)
         activityInfo = self.activityWidgetFactory.makeActivityInfoWidget(controller=controller)

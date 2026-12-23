@@ -49,7 +49,14 @@ class ProductionToolsDock(QtWidgets.QDockWidget, IProductionToolsDock):
     def removeTab(self, index):
         self.tabWidget.removeTab(index)
 
+    def setBaseTabsVisible(self, visible):
+        # Linhagem e Atalhos são da atividade da base: a avulsa não os tem.
+        for page in (self.lineageTab, self.tab):
+            self.tabWidget.setTabVisible(self.tabWidget.indexOf(page), visible)
+
     def removeAllWidgets(self):
+        self.widgets = []
+        self.setBaseTabsVisible(True)
         for layout in [self.lineageArea.layout(), self.mainArea.layout()]:
             if not layout:
                 continue

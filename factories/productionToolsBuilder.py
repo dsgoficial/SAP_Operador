@@ -34,6 +34,9 @@ class ProductionToolsBuilder(IProductionToolsBuilder):
     def setShortcutDescription(self, description):
         self.obj.setShortcutDescription(description)
 
+    def setBaseTabsVisible(self, visible):
+        self.obj.setBaseTabsVisible(visible)
+
     def removeTab(self, index):
         self.obj.removeTab(index)
 
