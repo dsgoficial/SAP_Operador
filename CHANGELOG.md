@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 4.17.1
+
+Correções:
+- Finalizar com o SAP que atende uma finalização por vez em cada lote (decisão do chefe da DGEO de 2026-12-24): enquanto a atividade espera a vez, a barra diz que outra do mesmo lote está sendo finalizada. **Parar de esperar** avisa que a atividade sai da fila e continua aberta, e não mais que a operação segue no servidor. Contra o SAP anterior, nada muda.
+
 ## 4.17.0
 
 A produção avulsa do SAP 3.81.0: o trabalho sem banco, sem camada e sem projeto, só com início, pausa e fim. Contra o SAP anterior, nada muda.

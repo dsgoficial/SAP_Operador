@@ -25,6 +25,10 @@ para `SAP_PROVA_CAPTURA` (ou para a pasta temporária), e o caminho fica no log.
   que a operação continua no servidor e que o mesmo botão retoma; o botão fica
   habilitado com o nome digitado, e o clique seguinte finaliza. O anterior não
   repetia (um pedido só) e mostrava o erro.
+- `parar_na_fila` (decisão do chefe de 2026-12-24): o 409 com a etapa
+  `espera_da_vez` (a fila do lote, sem tarefa no serviço) se repete igual, mas a
+  barra diz que a vez vem depois, e "Parar de esperar" avisa que a atividade sai
+  da fila e continua aberta. O anterior dizia que a operação seguia no servidor.
 - `recusa_aviso`: o 409 `recusa_versionamento` do finaliza sai como AVISO com a
   frase do serviço, sem repetir, com o botão habilitado; no "Atualizar com o
   lote", aviso em âmbar. O anterior mostrava erro.
@@ -51,7 +55,7 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-SCENARIOS=('espera_finalizar','parar_de_esperar','recusa_aviso','sem_sessao_nao_abre_conflitos','atualizar_com_a_base')
+SCENARIOS=('espera_finalizar','parar_de_esperar','parar_na_fila','recusa_aviso','sem_sessao_nao_abre_conflitos','atualizar_com_a_base')
 
 FINALIZA='/api/distribuicao/finaliza'
 INICIA='/api/distribuicao/inicia'
@@ -353,6 +357,42 @@ def parar_de_esperar(c):
         c.check('o clique seguinte no mesmo botão finaliza (201), sem redigitar e sem caixa',
                 len(rota.pedidos)==3 and dialogo.result()==QtWidgets.QDialog.DialogCode.Accepted and not mensagens(c,n),
                 (len(rota.pedidos),dialogo.result(),mensagens(c,n)))
+    finally:
+        observador.parar(); rota.restaurar()
+
+
+def parar_na_fila(c):
+    from qgis.PyQt import QtCore
+    andamento=andamento_mod()
+    fila=andamento_409('finaliza','espera_da_vez',None,4,frase='Há outra conclusão no mesmo lote (na frente: 1).')
+    fila[1]['dados'].update(job_id=None,estado_da_tarefa=None,na_frente=1)
+    rota=Rota(c,FINALIZA,[fila,fila],segurar={3:20.0})
+    observador=Observador(andamento)
+
+    def apertar():
+        # O terceiro pedido está preso no SAP: os dois primeiros disseram que há fila.
+        botao=botao_parar(andamento) if len(rota.pedidos)>=3 else None
+        if botao: botao.click()
+        else: QtCore.QTimer.singleShot(50,apertar)
+    try:
+        dialogo,nome=dialogo_finalizar(c)
+        n=len(c.log['mensagens'])
+        QtCore.QTimer.singleShot(50,apertar)
+        dialogo.endBtn.click()
+        esperar_eventos(1.0)
+        observador.parar()
+        msgs=mensagens(c,n)
+        c.log['parar_na_fila']={'textos':observador.textos,'mensagens':msgs}
+        c.check('a espera da vez se repete sozinha (três pedidos), e a barra diz que a vez vem depois',
+                len(rota.pedidos)==3 and observador.textos and
+                all('a sua vez vem depois' in t and 'continua aberta' in t for t in observador.textos),observador.textos[:3])
+        c.check('nada na barra nem no aviso diz que a operação está no servidor',
+                not [t for t in observador.textos+[m['texto'] for m in msgs] if 'no servidor' in t],(observador.textos[:3],msgs))
+        c.check('um aviso só: sai da fila, continua aberta, e o mesmo botão finaliza',
+                len(msgs)==1 and msgs[0]['tipo']=='warning' and 'sai da fila e continua aberta' in msgs[0]['texto'] and
+                'mesmo botão' in msgs[0]['texto'],msgs)
+        c.check('o pedido preso se aborta, e o botão fica habilitado com o nome',
+                bool(rota.abortados) and dialogo.endBtn.isEnabled() and dialogo.nameLe.text()==nome,rota.abortados)
     finally:
         observador.parar(); rota.restaurar()
 

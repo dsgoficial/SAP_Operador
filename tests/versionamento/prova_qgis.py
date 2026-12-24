@@ -94,7 +94,7 @@ Cenários:
   `fila_vazia`.
 - A operação que continua no servidor (decisão do chefe de 2026-12-06), em
   `prova_andamento.py` (o mesmo comando, com o nome do cenário):
-  `espera_finalizar`, `parar_de_esperar`, `recusa_aviso`,
+  `espera_finalizar`, `parar_de_esperar`, `parar_na_fila`, `recusa_aviso`,
   `sem_sessao_nao_abre_conflitos` e `atualizar_com_a_base` (a integração do
   lote diz "Atualizar com a base", decisão do chefe de 2026-12-07).
 - A recarga dos campos (obra "o motor de versionamento versiona o modelo", fase 2,
