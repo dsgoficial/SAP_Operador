@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 4.18.0
+
+- Ao abrir uma atividade, o plugin consulta o catálogo e o modelo uma vez para o conjunto de camadas e confere se o clone mudou antes de exibi-las.
+- A leitura de feições negocia até 5.000 por página DSGP1 e usa shuffle-v1 e Zstandard quando disponíveis. Permanece compatível com o transporte anterior.
+
 ## 4.17.1
 
 Correções:
