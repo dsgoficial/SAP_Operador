@@ -210,9 +210,6 @@ class RemoteSapCtrl(SapCtrl):
         )
         
 
-    def pauseLooseActivity(self, activityId, note):
-        return SapLooseActivity(self.sapApi.pauseLooseActivity(activityId, note))
-
     def endLooseActivity(self, activityId, note):
         return SapLooseActivity(self.sapApi.endLooseActivity(activityId, note))
 

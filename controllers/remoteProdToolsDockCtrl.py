@@ -194,7 +194,7 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         return self.productionTools
 
     # Produção avulsa (4.17.0, SAP 3.81.0): sem banco, camada nem projeto, só o cartão com
-    # Pausar e Finalizar. O contrato está em docs/avulsa.md do SAP 3.0.
+    # Finalizar e a observação opcional. O contrato está em docs/avulsa.md do SAP 3.0.
 
     def getLooseActivity(self):
         return self.looseActivity
@@ -255,13 +255,8 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
             return
         self.qgis.cleanProject()
 
-    def pauseLooseActivity(self):
-        activity = self.sendLooseActivity('Pausar atividade', self.sap.pauseLooseActivity)
-        if activity is not None:
-            self.updateLooseActivity(activity)
-
     def endLooseActivity(self):
-        activity = self.sendLooseActivity('Finalizar atividade', self.sap.endLooseActivity)
+        activity = self.sendLooseActivity()
         if activity is None:
             return
         self.updateLooseActivity(activity)
@@ -269,15 +264,15 @@ class RemoteProdToolsDockCtrl(ProdToolsCtrl):
         # nada nele.
         self.reload()
 
-    def sendLooseActivity(self, title, send):
+    def sendLooseActivity(self):
         """Pede a observação e envia; devolve o cartão novo. None quando a pessoa desistiu ou o
         SAP recusou: a recusa quer dizer que a atividade mudou por fora, e o cartão se relê."""
-        note, accepted = QInputDialog.getMultiLineText(self.productionTools, title, 'Observação (opcional):')
+        note, accepted = QInputDialog.getMultiLineText(self.productionTools, 'Finalizar atividade', 'Observação (opcional):')
         if not accepted:
             return None
         activityId = self.looseActivity.getId()
         try:
-            return send(activityId, note.strip())
+            return self.sap.endLooseActivity(activityId, note.strip())
         except SapHttpError as error:
             if error.status not in (403, 404, 409):
                 raise

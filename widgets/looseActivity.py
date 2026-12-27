@@ -6,7 +6,7 @@ from SAP_Operador.widgets.widget import Widget
 
 
 class LooseActivity(Widget):
-    """O cartão da atividade avulsa: o que fazer e, em execução, Pausar e Finalizar."""
+    """O cartão da atividade avulsa: o que fazer e, em execução, Finalizar."""
 
     def __init__(self, controller, activity):
         super(LooseActivity, self).__init__(controller)
@@ -21,10 +21,8 @@ class LooseActivity(Widget):
         self.addField('Aberta desde:', activity.getOpenSince())
         buttons = QtWidgets.QHBoxLayout()
         buttons.addStretch(1)
-        self.pauseButton = self.addButton(buttons, 'Pausar', lambda: self.getController().pauseLooseActivity())
         self.endButton = self.addButton(buttons, 'Finalizar', lambda: self.getController().endLooseActivity())
         self.askButton = self.addButton(buttons, 'Pedir trabalho', lambda: self.getController().reload())
-        self.pauseButton.setVisible(activity.isRunning())
         self.endButton.setVisible(activity.isRunning())
         self.askButton.setVisible(not activity.isRunning())
         self.layout.addLayout(buttons)

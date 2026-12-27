@@ -121,7 +121,7 @@ Cenários:
   para ver) e `liberar_adiada` (a exceção gravada com a entrega ao clone para depois: o 409
   `operacao_em_andamento` e o erro com `dados.excecao`, e a camada que abre no Atualizar).
 - A produção avulsa (4.17.0, SAP 3.81.0), em `prova_avulsa.py` (o mesmo comando, com o nome
-  do cenário): `avulsa_cartao` (o cartão, Pausar, Finalizar e a próxima), `avulsa_recusa`
+  do cenário): `avulsa_cartao` (o cartão, Finalizar e a próxima), `avulsa_recusa`
   (as recusas do SAP e o cartão relido), `avulsa_troca` (da base para a avulsa e de volta),
   `avulsa_tile` (a anotação, que é do DSGEdit) e `avulsa_servidor_antigo` (sem as rotas novas).
 - Teto de uma geometria (decisão do chefe de 2026-12-05), em `prova_teto.py`

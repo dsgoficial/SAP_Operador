@@ -6,8 +6,8 @@ falso deste diretório; o resto é dele.
 
 - `avulsa_cartao`: o trabalho aberto é uma avulsa: o painel mostra só o cartão (nome com o
   número, trabalho, lote, os primeiros produtos com "mais N", orientação, desde quando), sem
-  as seções nem as abas da base e sem pedir a `verifica`. Pausar manda a observação e troca o
-  cartão para "Pausada", com "Pedir trabalho" no lugar dos dois botões; pedir trabalho traz a
+  as seções nem as abas da base e sem pedir a `verifica`. Só o gerente pausa a atividade. Depois da pausa,
+  pedir trabalho traz a
   avulsa de volta pelo `proximo`. Finalizar sem observação manda o corpo vazio e pede a
   próxima; com a fila vazia, "Não há atividades disponíveis" e o projeto da pessoa fica como
   está. Desistir da observação não manda nada. Reprova o anterior, que não tem o cartão.
@@ -37,7 +37,6 @@ PROXIMO='/api/distribuicao/proximo'
 VERIFICA='/api/distribuicao/verifica'
 INICIA='/api/distribuicao/inicia'
 MEU_TRABALHO='/api/avulsa/meu_trabalho'
-PAUSAR='/api/avulsa/atividade/31/pausar'
 FINALIZAR='/api/avulsa/atividade/31/finalizar'
 
 CARTAO={
@@ -129,8 +128,8 @@ def textos(c):
 
 
 def botoes(c):
-    cartaoAberto=widget(c)
-    return [b.text() for b in (cartaoAberto.pauseButton,cartaoAberto.endButton,cartaoAberto.askButton) if not b.isHidden()]
+    from qgis.PyQt.QtWidgets import QPushButton
+    return [b.text() for b in widget(c).findChildren(QPushButton) if not b.isHidden()]
 
 
 def abrir(c,**mudancas):
@@ -154,17 +153,17 @@ def avulsa_cartao(c):
             [w['name'] for w in painel.widgets]==['Atividade avulsa:'] and ctrl.sapActivity is None and
             not any(painel.tabWidget.isTabVisible(painel.tabWidget.indexOf(p)) for p in (painel.lineageTab,painel.tab)) and
             not pedidos(c,VERIFICA),([w['name'] for w in painel.widgets],len(pedidos(c,VERIFICA))))
-    c.check('em execução: Pausar e Finalizar',botoes(c)==['Pausar','Finalizar'],botoes(c))
-
-    c.rotas[PAUSAR]=ok(cartao(tipo_situacao_atividade_id=3,aberta_desde=None))
+    c.check('em execução, só Finalizar',botoes(c)==['Finalizar'],botoes(c))
     c.observacao=('texto',False)
-    widget(c).pauseButton.click()
-    c.check('desistir da observação não manda nada',not pedidos(c,PAUSAR) and botoes(c)==['Pausar','Finalizar'],botoes(c))
-    c.observacao=('  Almoço ',True)
-    widget(c).pauseButton.click()
-    c.check('Pausar manda a observação e o cartão passa a "Pausada", com "Pedir trabalho"',
-            [p['body'] for p in pedidos(c,PAUSAR)]==[{'observacao':'Almoço'}] and 'Pausada' in textos(c) and
-            'Aberta desde' not in textos(c) and botoes(c)==['Pedir trabalho'],([p['body'] for p in pedidos(c,PAUSAR)],textos(c)))
+    widget(c).endButton.click()
+    c.check('desistir da observação não manda nada',not pedidos(c,FINALIZAR) and botoes(c)==['Finalizar'],botoes(c))
+    c.rotas[FINALIZAR]=recusa(409,'atividade_nao_aberta','O gerente pausou a atividade.')
+    c.rotas[MEU_TRABALHO]=meu_trabalho(liberadas=[cartao(tipo_situacao_atividade_id=3,aberta_desde=None)])
+    c.observacao=('  Modelo conferido. ',True)
+    widget(c).endButton.click()
+    c.check('a observação segue com a entrega e a pausa da gerência permite pedir trabalho',
+            [p['body'] for p in pedidos(c,FINALIZAR)]==[{'observacao':'Modelo conferido.'}] and 'Pausada' in textos(c) and
+            'Aberta desde' not in textos(c) and botoes(c)==['Pedir trabalho'],textos(c))
 
     # O projeto que a pessoa abriu durante a avulsa, com a edição dela.
     dela=QgsVectorLayer('Point?crs=EPSG:4674','da pessoa','memory')
@@ -175,13 +174,13 @@ def avulsa_cartao(c):
     c.rotas[TRABALHO]=ok(None); c.rotas[PROXIMO]=avulsa()
     widget(c).askButton.click()
     c.check('Pedir trabalho traz a avulsa de volta pelo proximo',
-            len(pedidos(c,PROXIMO))==1 and botoes(c)==['Pausar','Finalizar'],botoes(c))
+            len(pedidos(c,PROXIMO))==1 and botoes(c)==['Finalizar'],botoes(c))
 
     c.rotas[FINALIZAR]=ok(cartao(tipo_situacao_atividade_id=4,aberta_desde=None)); c.rotas[PROXIMO]=ok(None)
     c.observacao=('',True); antes=len(c.log['mensagens'])
     widget(c).endButton.click()
     c.check('Finalizar sem observação manda o corpo vazio e pede a próxima',
-            [p['body'] for p in pedidos(c,FINALIZAR)]==[{}] and len(pedidos(c,PROXIMO))==2,[p['body'] for p in pedidos(c,FINALIZAR)])
+            [p['body'] for p in pedidos(c,FINALIZAR)]==[{'observacao':'Modelo conferido.'},{}] and len(pedidos(c,PROXIMO))==2,[p['body'] for p in pedidos(c,FINALIZAR)])
     c.check('fila vazia: a mensagem de sempre, sem cartão, e o projeto da pessoa como estava',
             any('Não há atividades disponíveis' in m['texto'] for m in mensagens(c,antes,'information')) and
             ctrl.getLooseActivity() is None and QgsProject.instance().mapLayer(dela.id()) is not None,mensagens(c,antes))
@@ -209,16 +208,16 @@ def avulsa_recusa(c):
             ctrl.getLooseActivity() is not None and botoes(c)==['Pedir trabalho'],mensagens(c,antes))
 
     abrir(c)
-    c.rotas[PAUSAR]=(500,{'version':'3.81.0','success':False,'message':'Erro no servidor'})
+    c.rotas[FINALIZAR]=(500,{'version':'3.81.0','success':False,'message':'Erro no servidor'})
     antes=len(c.log['mensagens'])
-    widget(c).pauseButton.click()
-    c.check('erro do servidor: aparece, e o cartão fica com os dois botões',
-            [m['tipo'] for m in mensagens(c,antes)]==['critical'] and botoes(c)==['Pausar','Finalizar'],mensagens(c,antes))
+    widget(c).endButton.click()
+    c.check('erro do servidor: aparece, e o cartão fica com Finalizar',
+            [m['tipo'] for m in mensagens(c,antes)]==['critical'] and botoes(c)==['Finalizar'],mensagens(c,antes))
 
-    c.rotas[PAUSAR]=recusa(403,'atividade_de_outro','Esta atividade não é sua.')
+    c.rotas[FINALIZAR]=recusa(403,'atividade_de_outro','Esta atividade não é sua.')
     c.rotas[MEU_TRABALHO]=meu_trabalho()
     antes=len(c.log['mensagens'])
-    widget(c).pauseButton.click()
+    widget(c).endButton.click()
     c.check('não é mais da pessoa: a frase do SAP, e o cartão fecha',
             [m['texto'] for m in mensagens(c,antes)]==['Esta atividade não é sua.'] and ctrl.getLooseActivity() is None,
             mensagens(c,antes))

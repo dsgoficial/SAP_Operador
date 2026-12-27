@@ -325,19 +325,12 @@ class SapHttp(ISapApi):
             raise SapHttpError('Sem atividades disponíveis para iniciar', 400, FILA_VAZIA)
         return answer
 
-    def _postLooseActivity(self, activityId, action, note):
+    def endLooseActivity(self, activityId, note=''):
+        """Finaliza a atividade avulsa e devolve o cartão atualizado."""
         return self._data(self.httpPostJson(
-            "{0}/avulsa/atividade/{1}/{2}".format(self.getServer(), activityId, action),
+            "{0}/avulsa/atividade/{1}/finalizar".format(self.getServer(), activityId),
             {'observacao': note} if note else {}
         ))
-
-    def pauseLooseActivity(self, activityId, note=''):
-        """Pausa a atividade avulsa: o cartão atualizado."""
-        return self._postLooseActivity(activityId, 'pausar', note)
-
-    def endLooseActivity(self, activityId, note=''):
-        """Finaliza a atividade avulsa: o cartão atualizado."""
-        return self._postLooseActivity(activityId, 'finalizar', note)
 
     def getLooseWork(self):
         """As atividades avulsas da pessoa: {aberto, liberadas, esperando, finalizadas}."""
